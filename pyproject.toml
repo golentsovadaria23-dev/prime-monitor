@@ -13,9 +13,13 @@ dependencies = [
     "sqlalchemy>=2.0",
 ]
 
+[project.scripts]
+prime = "prime.cli:main"
+
 [dependency-groups]
 dev = [
     "nbstripout>=0.8",
+    "pytest>=8.0",
 ]
 
 [build-system]
@@ -24,3 +28,6 @@ build-backend = "hatchling.build"
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/prime"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

@@ -1,0 +1,93 @@
+# Интерфейсы этапов
+
+Каркас (`cli.py`, `pipeline.py`, `settings.py`, `log.py`, `storage.py`,
+`types.py`) вызывает этапы по именам функций. Чтобы подключить свой этап,
+достаточно создать модуль и функцию с подписью из таблицы ниже: `pipeline.py`
+найдёт её сам. Пока модуля нет, работает заглушка, и `prime report` проходит
+целиком.
+
+Все структуры данных описаны в `src/prime/types.py`. Поля в них меняем
+только по договорённости, потому что от них зависят все этапы.
+
+## Даты и границы
+
+* `report_date`: дата отчёта. Отчёт за 24.08 описывает сутки 23.08.
+* Окно `day`: `[report_date - 1, report_date)`, окно `7d`: `[report_date - 7, report_date)`.
+* Все границы полуоткрытые и в UTC. Данные на дату отчёта и позже не используются.
+* Факторный анализ: текущая неделя `[report_date - 7, report_date)`,
+  предыдущая `[report_date - 14, report_date - 7)`.
+
+## Параметры
+
+`config.toml` читает только `cli.py`. Этап получает свой раздел целиком
+аргументом `params` (словарь): `[checks]` идёт в проверки, `[metrics]` в
+метрики, `[alerts]` в правила и инциденты, `[report]` в отчёт. Новые ключи
+владелец этапа добавляет в свой раздел `config.toml` сам. Внутри функций
+конфиг и `.env` не открываются.
+
+## Этапы
+
+| Этап | Модуль и функция | Подпись | Возвращает |
+|---|---|---|---|
+| Ставка ЦБ | `prime.external.get_key_rate` | `(day, *, store)` | `KeyRate \| None` |
+| Тип дня | `prime.external.get_day_type` | `(day, *, store)` | `"рабочий" \| "выходной" \| "праздник" \| None` |
+| Проверки | `prime.checks.run_checks` | `(engine, report_date, *, schema, params)` | `list[CheckResult]` |
+| Метрики | `prime.analytics.metrics.compute_metrics` | `(engine, report_date, *, schema, params)` | `list[MetricValue]` |
+| Факторный анализ | `prime.analytics.factor.factor_analysis` | `(engine, report_date, *, schema, params)` | `FactorResult \| None` |
+| Правила | `prime.alerts.rules.evaluate` | `(result, *, history, params)` | `list[Anomaly]` |
+| Инциденты | `prime.alerts.incidents.update_incidents` | `(open_incidents, anomalies, report_date, *, params)` | `IncidentUpdate` |
+| Сводка | `prime.report.build_report` | `(result, *, params)` | `Report` |
+| Telegram | `prime.notify.telegram.send_report` | `(report, *, token, chat_id)` | `None` |
+| Хук алёрта | `prime.notify.hooks.on_alert` | `(incident, result)` | `None` |
+
+Пояснения:
+
+* `engine`: `sqlalchemy.Engine` к ПРАЙМ. Его создаёт `cli.py`: через
+  `prime.db.get_engine(dsn)`, когда появится `db.py`, а до того напрямую.
+  Запросы и агрегаты считаются в базе, в Python приходят готовые цифры.
+* `store`: соединение с `data/prime.db`. Внешние API кэшируют ответы
+  через `storage.get_external(store, source, day)` и `storage.put_external(...)`.
+  Ставка запрашивается на `report_date`, тип дня на отчётный день `report_date - 1`.
+  Если источник недоступен, функция возвращает `None`, а не падает: отчёт без
+  контекста лучше, чем отсутствие отчёта.
+* Проверки 1-3 возвращаются с `day_level=True`. Если хоть одна не прошла,
+  `pipeline` не вызывает правила аномалий, а сводка должна показать
+  предупреждение о данных. Для проверок 4-7 в `CheckResult.metrics`
+  перечисляются метрики, которым нельзя доверять.
+* Метрики: итог без разреза имеет пустые `dims`, разрезы пишутся отдельными
+  строками, например `MetricValue("cancels", "day", 120, {"channel": "без канала"})`.
+* `history(name, before, days, window="day", dims=None)` в правилах: это
+  `storage.metric_history`: значения метрики из прошлых отчётов строго до
+  `before`. Норма по дню недели берётся отсюда.
+* `Anomaly.key`: устойчивый ключ события (`cancels_above_norm`). Пока
+  инцидент с этим ключом открыт, новый не открывается и сообщение не уходит.
+* `on_alert` вызывается один раз на каждый новый инцидент после отправки сводки.
+
+## Порядок внутри дня
+
+`run_day` вызывает этапы в таком порядке: ставка и тип дня, проверки,
+метрики, факторный анализ, правила (только для достоверного дня),
+инциденты, сводка, отправка и хук, запись. Запись результатов и отметка
+«день обработан» идут одной транзакцией (`storage.save_day`). Если любой
+этап упал, день не отмечается, в `runs` остаётся `failed` с текстом ошибки
+без секретов, а `prime report --next` возьмёт этот день снова.
+
+## Хранилище
+
+| Таблица | Кто пишет | Ключ |
+|---|---|---|
+| `external` | внешние API через `put_external` | `(source, day)` |
+| `metrics_daily` | `save_day`: метрики и факторный анализ (`factor_base`, `factor_current`, `factor_contribution`, `factor_value`) | `(report_date, name, window, dims)` |
+| `check_results` | `save_day` | `(report_date, check_id)` |
+| `incidents` | `save_day` по `IncidentUpdate` | `id`; открытый инцидент с ключом один |
+| `runs` | `cli.py` | `id` |
+| `processed_days` | `save_day` | `report_date` |
+
+Дашборд читает только эти таблицы.
+
+## Проверка
+
+```bash
+uv run pytest
+uv run prime report --date 2026-08-24 --out stdout
+```

@@ -1,0 +1,254 @@
+"""Обработка одного дня от начала до конца: run_day().
+
+Цепочка этапов (README, «Как устроен запуск»):
+
+  1. context   внешние источники: ставка ЦБ и тип дня
+  2. checks    проверки качества данных
+  3. metrics   метрики 1-7
+  4. factor    факторный анализ 7 дней против 7
+  5. rules     правила аномалий (только если день достоверен)
+  6. incidents открытие и закрытие инцидентов
+  7. report    текст сводки и картинка каскада
+  8. deliver   Telegram, консоль или файл; хук on_alert по новым инцидентам
+  9. save      результаты и отметка «день обработан» одной транзакцией
+
+Сами этапы живут в своих модулях (см. STAGES и docs/interfaces.md).
+Пока модуль этапа не написан, работает заглушка из этого файла, поэтому
+цепочка запускается целиком с первого дня разработки.
+"""
+
+from __future__ import annotations
+
+import importlib
+import logging
+import sqlite3
+import sys
+from collections.abc import Callable
+from dataclasses import dataclass, replace
+from datetime import date
+from functools import partial
+from pathlib import Path
+from typing import Any
+
+from prime import storage
+from prime.types import (
+    Anomaly,
+    CheckResult,
+    DayContext,
+    DayResult,
+    FactorResult,
+    Incident,
+    IncidentUpdate,
+    KeyRate,
+    MetricValue,
+    Report,
+)
+
+log = logging.getLogger(__name__)
+
+
+@dataclass(frozen=True)
+class RunOptions:
+    """Что делать с готовым отчётом. Собирает cli.py из аргументов и config.toml."""
+
+    out: str = "telegram"  # telegram | stdout | file
+    send: bool = True  # False: посчитать и сохранить, никуда не отправлять (--no-send)
+    out_dir: Path = Path("reports")
+    telegram_token: str | None = None
+    telegram_chat_id: str = ""
+    schema: str = "prime"
+    params: dict[str, dict[str, Any]] | None = None  # разделы этапов из config.toml
+
+    def stage(self, name: str) -> dict[str, Any]:
+        return dict((self.params or {}).get(name, {}))
+
+
+# ---------------------------------------------------------------- заглушки
+
+
+def _stub_key_rate(day: date, *, store: sqlite3.Connection | None = None) -> KeyRate | None:
+    return None
+
+
+def _stub_day_type(day: date, *, store: sqlite3.Connection | None = None) -> str | None:
+    return None
+
+
+def _stub_checks(engine, report_date: date, *, schema: str, params: dict) -> list[CheckResult]:
+    return []
+
+
+def _stub_metrics(engine, report_date: date, *, schema: str, params: dict) -> list[MetricValue]:
+    return []
+
+
+def _stub_factor(engine, report_date: date, *, schema: str, params: dict) -> FactorResult | None:
+    return None
+
+
+def _stub_rules(result: DayResult, *, history: Callable, params: dict) -> list[Anomaly]:
+    return []
+
+
+def _stub_incidents(
+    open_incidents: list[Incident], anomalies: list[Anomaly], report_date: date, *, params: dict
+) -> IncidentUpdate:
+    """Простейшая логика: новое событие открывает инцидент, пропавшее закрывает."""
+    by_key = {i.key: i for i in open_incidents}
+    fired = {a.key: a for a in anomalies}
+    opened = [
+        Incident(key=a.key, metric=a.metric, opened_on=report_date, reason=a.message)
+        for k, a in fired.items() if k not in by_key
+    ]
+    closed = [replace(i, status="closed", closed_on=report_date) for k, i in by_key.items() if k not in fired]
+    still = [i for k, i in by_key.items() if k in fired]
+    return IncidentUpdate(opened=opened, closed=closed, still_open=still)
+
+
+def _stub_report(result: DayResult, *, params: dict) -> Report:
+    lines = [f"ПРАЙМ: отчёт за {result.report_date:%d.%m.%Y} (данные за {result.data_day:%d.%m.%Y})"]
+    ctx = result.context
+    lines.append(f"Тип дня: {ctx.day_type or 'нет данных'}")
+    if ctx.key_rate:
+        lines.append(f"Ключевая ставка: {ctx.key_rate.value:g}% с {ctx.key_rate.changed_on:%d.%m.%Y}")
+    if not result.day_trusted:
+        failed = ", ".join(c.name for c in result.checks if c.day_level and not c.passed)
+        lines.append(f"⚠ Данные за день недостоверны ({failed}), бизнес-алёрты не запускались")
+    for m in result.metrics:
+        if not m.dims:
+            lines.append(f"{m.name} [{m.window}]: {m.value}")
+    for a in result.anomalies:
+        lines.append(f"⚠ {a.message}")
+    if len(lines) == 2 and result.day_trusted:
+        lines.append("(этапы ещё не подключены: работают заглушки)")
+    return Report(text="\n".join(lines))
+
+
+def _stub_send_report(report: Report, *, token: str, chat_id: str) -> None:
+    raise RuntimeError("Модуль notify/telegram.py ещё не написан: используйте --out stdout или --out file")
+
+
+def _stub_on_alert(incident: Incident, result: DayResult) -> None:
+    log.info("on_alert (заглушка): %s", incident.key)
+
+
+# ---------------------------------------------------------------- реестр этапов
+
+# имя этапа -> (модуль, функция, заглушка). Владельцы модулей пишут функцию
+# с этим именем и подписью заглушки; pipeline подхватит её сам.
+STAGES: dict[str, tuple[str, str, Callable]] = {
+    "key_rate": ("prime.external", "get_key_rate", _stub_key_rate),
+    "day_type": ("prime.external", "get_day_type", _stub_day_type),
+    "checks": ("prime.checks", "run_checks", _stub_checks),
+    "metrics": ("prime.analytics.metrics", "compute_metrics", _stub_metrics),
+    "factor": ("prime.analytics.factor", "factor_analysis", _stub_factor),
+    "rules": ("prime.alerts.rules", "evaluate", _stub_rules),
+    "incidents": ("prime.alerts.incidents", "update_incidents", _stub_incidents),
+    "report": ("prime.report", "build_report", _stub_report),
+    "send_report": ("prime.notify.telegram", "send_report", _stub_send_report),
+    "on_alert": ("prime.notify.hooks", "on_alert", _stub_on_alert),
+}
+
+_resolved: dict[str, Callable] = {}
+
+
+def stage(name: str) -> Callable:
+    """Найти реализацию этапа; если модуля или функции ещё нет, вернуть заглушку."""
+    if name in _resolved:
+        return _resolved[name]
+    module_name, func_name, stub = STAGES[name]
+    func = stub
+    try:
+        module = importlib.import_module(module_name)
+    except ModuleNotFoundError as exc:
+        # Заглушка только если не найден сам модуль этапа. Если внутри
+        # модуля не нашлась библиотека, это настоящая ошибка.
+        if exc.name is None or not module_name.startswith(exc.name):
+            raise
+        log.debug("Этап %s: модуля %s нет, работает заглушка", name, module_name)
+    else:
+        if hasattr(module, func_name):
+            func = getattr(module, func_name)
+        else:
+            log.warning("Этап %s: в %s нет функции %s, работает заглушка", name, module_name, func_name)
+    _resolved[name] = func
+    return func
+
+
+# ---------------------------------------------------------------- один день
+
+
+def run_day(
+    report_date: date,
+    *,
+    engine: Any,
+    store: sqlite3.Connection,
+    options: RunOptions,
+    run_id: int | None = None,
+) -> DayResult:
+    """Обработать одну дату отчёта и сохранить результат.
+
+    engine: подключение к ПРАЙМ (sqlalchemy.Engine), store: локальная база.
+    Если любой этап падает, исключение уходит наверх и день не отмечается
+    обработанным: следующий запуск --next возьмёт его снова.
+    """
+    result = DayResult(report_date=report_date)
+    schema = options.schema
+    log.info("День %s: старт", report_date)
+
+    result.context = DayContext(
+        key_rate=stage("key_rate")(report_date, store=store),
+        day_type=stage("day_type")(result.data_day, store=store),
+    )
+
+    result.checks = list(stage("checks")(engine, report_date, schema=schema, params=options.stage("checks")))
+    if not result.day_trusted:
+        log.warning("День %s недостоверен: бизнес-алёрты не запускаются", report_date)
+
+    result.metrics = list(stage("metrics")(engine, report_date, schema=schema, params=options.stage("metrics")))
+    result.factor = stage("factor")(engine, report_date, schema=schema, params=options.stage("factor"))
+
+    if result.day_trusted:
+        history = partial(storage.metric_history, store)
+        result.anomalies = list(stage("rules")(result, history=history, params=options.stage("alerts")))
+
+    result.incidents = stage("incidents")(
+        storage.open_incidents(store), result.anomalies, report_date, params=options.stage("alerts")
+    )
+    result.report = stage("report")(result, params=options.stage("report"))
+
+    if options.send:
+        deliver(result, options)
+
+    storage.save_day(store, result, run_id)
+    log.info(
+        "День %s: готово (проверок %d, метрик %d, аномалий %d, новых инцидентов %d)",
+        report_date, len(result.checks), len(result.metrics),
+        len(result.anomalies), len(result.incidents.opened),
+    )
+    return result
+
+
+def deliver(result: DayResult, options: RunOptions) -> None:
+    """Отправить сводку в выбранный канал и вызвать хук по новым инцидентам."""
+    report = result.report
+    if report is None:
+        return
+    if options.out == "stdout":
+        sys.stdout.write(report.text + "\n")
+    elif options.out == "file":
+        options.out_dir.mkdir(parents=True, exist_ok=True)
+        path = options.out_dir / f"report_{result.report_date.isoformat()}.txt"
+        path.write_text(report.text + "\n", encoding="utf-8")
+        if report.chart_png:
+            path.with_suffix(".png").write_bytes(report.chart_png)
+        log.info("Сводка записана в %s", path)
+    elif options.out == "telegram":
+        if not options.telegram_token or not options.telegram_chat_id:
+            raise RuntimeError("Для --out telegram нужны TELEGRAM_BOT_TOKEN в .env и telegram.chat_id в config.toml")
+        stage("send_report")(report, token=options.telegram_token, chat_id=options.telegram_chat_id)
+    else:
+        raise ValueError(f"Неизвестный канал вывода: {options.out}")
+
+    for incident in result.incidents.opened:
+        stage("on_alert")(incident, result)

@@ -1,0 +1,125 @@
+"""Настройки: секреты из .env и параметры из config.toml.
+
+Правило проекта: config.toml читает только cli.py (через load_config) и
+передаёт нужные значения в функции аргументами. Внутри этапов конфиг не
+открывается, поэтому любую функцию можно вызвать из теста или ноутбука
+со своими порогами.
+"""
+
+from __future__ import annotations
+
+import os
+import tomllib
+from dataclasses import dataclass, field
+from datetime import date
+from pathlib import Path
+from typing import Any
+
+from dotenv import find_dotenv, load_dotenv
+
+DEFAULT_CONFIG = Path("config.toml")
+OUT_CHOICES = ("telegram", "stdout", "file")
+
+
+@dataclass(frozen=True)
+class Secrets:
+    """Секреты из .env. В журнал и в исключения не попадают (см. log.py)."""
+
+    prime_dsn: str | None
+    telegram_token: str | None
+
+    def require_dsn(self) -> str:
+        if not self.prime_dsn:
+            raise RuntimeError(
+                "Не найдена переменная PRIME_DSN. Скопируйте .env.example в .env "
+                "и впишите строку, которую выдал бот курса по команде /db."
+            )
+        return self.prime_dsn
+
+    def require_telegram(self) -> str:
+        if not self.telegram_token:
+            raise RuntimeError(
+                "Не найдена переменная TELEGRAM_BOT_TOKEN в .env. "
+                "Без неё используйте --out stdout или --out file."
+            )
+        return self.telegram_token
+
+
+@dataclass(frozen=True)
+class Config:
+    """Параметры из config.toml.
+
+    stages: разделы с параметрами этапов ([checks], [metrics], [alerts],
+    [report], ...) как есть. Этап получает свой раздел словарём через
+    stage_params() и сам решает, какие ключи ему нужны.
+    """
+
+    start: date
+    end: date
+    schema: str = "prime"
+    db_path: Path = Path("data/prime.db")
+    log_dir: Path = Path("logs")
+    log_level: str = "INFO"
+    out: str = "telegram"
+    out_dir: Path = Path("reports")
+    telegram_chat_id: str = ""
+    stages: dict[str, dict[str, Any]] = field(default_factory=dict)
+
+    def stage_params(self, name: str) -> dict[str, Any]:
+        return dict(self.stages.get(name, {}))
+
+
+def load_secrets() -> Secrets:
+    """Прочитать секреты из .env (ищется вверх от текущей папки) и окружения."""
+    load_dotenv(find_dotenv(usecwd=True))
+    return Secrets(
+        prime_dsn=os.environ.get("PRIME_DSN") or None,
+        telegram_token=os.environ.get("TELEGRAM_BOT_TOKEN") or None,
+    )
+
+
+def _as_date(value: Any, key: str) -> date:
+    if isinstance(value, date):
+        return value
+    try:
+        return date.fromisoformat(str(value))
+    except ValueError as exc:
+        raise ValueError(f"config.toml: {key} должна быть датой ГГГГ-ММ-ДД") from exc
+
+
+def load_config(path: Path | str = DEFAULT_CONFIG) -> Config:
+    """Прочитать config.toml. Отсутствующие необязательные ключи берутся по умолчанию."""
+    path = Path(path)
+    if not path.exists():
+        raise FileNotFoundError(f"Не найден файл настроек {path}")
+    with path.open("rb") as f:
+        raw = tomllib.load(f)
+
+    period = raw.get("period", {})
+    if "start" not in period or "end" not in period:
+        raise ValueError("config.toml: в разделе [period] нужны start и end")
+    start = _as_date(period["start"], "period.start")
+    end = _as_date(period["end"], "period.end")
+    if start > end:
+        raise ValueError("config.toml: period.start позже period.end")
+
+    report = raw.get("report", {})
+    out = report.get("out", "telegram")
+    if out not in OUT_CHOICES:
+        raise ValueError(f"config.toml: report.out должен быть одним из {OUT_CHOICES}")
+
+    own = {"period", "prime", "storage", "logging", "telegram"}
+    stages = {k: v for k, v in raw.items() if k not in own and isinstance(v, dict)}
+
+    return Config(
+        start=start,
+        end=end,
+        schema=raw.get("prime", {}).get("schema", "prime"),
+        db_path=Path(raw.get("storage", {}).get("path", "data/prime.db")),
+        log_dir=Path(raw.get("logging", {}).get("dir", "logs")),
+        log_level=raw.get("logging", {}).get("level", "INFO"),
+        out=out,
+        out_dir=Path(report.get("dir", "reports")),
+        telegram_chat_id=str(raw.get("telegram", {}).get("chat_id", "")),
+        stages=stages,
+    )
