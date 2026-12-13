@@ -32,6 +32,15 @@ k = 3.0
 """
 
 
+@pytest.fixture(autouse=True)
+def stub_stages(monkeypatch):
+    """Тесты каркаса проверяют сам каркас: все этапы заменяются заглушками,
+    даже когда настоящие модули этапов уже есть в репозитории."""
+    stubs = {name: stub for name, (_, _, stub) in pipeline.STAGES.items()}
+    monkeypatch.setattr(pipeline, "_resolved", stubs)
+    monkeypatch.setattr(cli, "_engine", lambda secrets: None)
+
+
 @pytest.fixture
 def cfg_path(tmp_path, monkeypatch):
     monkeypatch.delenv("PRIME_DSN", raising=False)
