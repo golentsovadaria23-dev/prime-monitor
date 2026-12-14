@@ -325,20 +325,27 @@ def tune_k(
     *,
     direction: Direction,
     events: Iterable[date] = (),
-    ks: Iterable[float] = (2, 2.5, 3, 3.5, 4, 4.5, 5, 6, 7, 8, 10),
+    ignore: Iterable[date] = (),
+    since: date | None = None,
+    ks: Iterable[float] = (2, 2.5, 3, 3.5, 4, 4.5, 5, 5.5, 6, 6.5, 7, 7.5, 8, 9, 10),
     max_alarms: int = 0,
     **norm_kwargs: Any,
 ) -> tuple[float | None, list[TuneRow]]:
     """Наименьший k, при котором обычные дни дают не больше max_alarms тревог
     и при этом все известные события (events) ловятся.
 
+    ignore: дни, которые не считаются ни обычными, ни событием (например,
+    недогруженный день, который отсеет проверка 2). since: считать тревоги
+    только с этой даты (раньше история короче, чем в мониторинге).
     Возвращает (k или None, таблицу по всем k), чтобы выбор было видно.
     """
     events = set(events)
+    skip = set(ignore)
     table = []
     chosen = None
     for k in sorted(ks):
-        days = alarm_days(series, k=k, direction=direction, **norm_kwargs)
+        days = [d for d in alarm_days(series, k=k, direction=direction, **norm_kwargs)
+                if d not in skip and (since is None or d >= since)]
         row = TuneRow(k=k, alarms=[d for d in days if d not in events],
                       events_caught=[d for d in days if d in events])
         table.append(row)
