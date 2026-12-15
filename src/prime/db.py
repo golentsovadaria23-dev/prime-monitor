@@ -76,6 +76,7 @@ class PrimeDB:
 
 def get_clickhouse(ch: ClickHouse) -> Any:
     """Клиент ClickHouse по настройкам CH_* (порт числом, TLS как в ДЗ-4)."""
+    import certifi
     import clickhouse_connect
 
     return clickhouse_connect.get_client(
@@ -85,6 +86,11 @@ def get_clickhouse(ch: ClickHouse) -> Any:
         password=ch.password,
         database=ch.database,
         secure=ch.secure,
+        # Сертификат сервера (Let's Encrypt) проверяем по корням из certifi:
+        # Python с python.org и из uv на macOS системные корни не видит
+        # и падает с CERTIFICATE_VERIFY_FAILED. Так же сделано в ДЗ-4.
+        verify=True,
+        ca_cert=certifi.where() if ch.secure else None,
         connect_timeout=15,
         send_receive_timeout=120,
     )
