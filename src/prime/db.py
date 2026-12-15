@@ -9,8 +9,10 @@
 Источники. get_sources() возвращает PrimeDB: PostgreSQL обязателен,
 ClickHouse по желанию (переменные CH_* в .env, как в ДЗ-4). Запрос
 sql/<name>.sql идёт в PostgreSQL. Если для него есть вариант
-sql/ch/<name>.sql и ClickHouse настроен, он идёт в ClickHouse: туда
-вынесены агрегаты по большой таблице платежей, где колоночная база быстрее.
+sql/ch/<name>.sql и ClickHouse настроен, он идёт в ClickHouse. В
+ClickHouse курса таблица prime.payments неполная (есть paid_at, status,
+amount, нет subscription_id), поэтому туда вынесен только расчёт
+выручки и числа платежей, остальное считается в PostgreSQL.
 Сверить оба источника: uv run python -m prime.db --date 2026-08-24
 
 Правила, которые здесь держатся для всех запросов проекта:
@@ -215,13 +217,21 @@ def compare_sources(db: PrimeDB, report_date: date, schema: str = "prime") -> li
     from time import perf_counter
 
     params = {"start": utc_midnight(report_date - timedelta(days=7)), "end": utc_midnight(report_date)}
-    lines = []
+    tables = db.ch.query(
+        "select table, groupArray(name) from system.columns where database = {db:String} group by table order by table",
+        parameters={"db": schema},
+    ).result_rows
+    lines = [f"ClickHouse {schema}.{t}: {', '.join(cols)}" for t, cols in tables]
     for path in sorted((SQL_DIR / "ch").glob("*.sql")):
         name = path.stem
         t0 = perf_counter()
         pg = fetch_all(db, name, params, schema, source="pg")
         t1 = perf_counter()
-        ch = fetch_all(db, name, params, schema, source="ch")
+        try:
+            ch = fetch_all(db, name, params, schema, source="ch")
+        except Exception as exc:  # одна сломанная выборка не прячет остальные
+            lines.append(f"{name}: ошибка ClickHouse: {exc}")
+            continue
         t2 = perf_counter()
         same = _normalize(pg) == _normalize(ch)
         lines.append(
