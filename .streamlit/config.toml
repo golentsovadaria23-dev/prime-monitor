@@ -1,0 +1,18 @@
+# Настройки Streamlit для дашборда (src/prime/dashboard/app.py).
+
+[server]
+headless = true
+port = 8501
+# Слушать все адреса, чтобы дашборд был доступен из сети.
+address = "0.0.0.0"
+enableXsrfProtection = true
+runOnSave = false
+
+[browser]
+gatherUsageStats = false
+
+[theme]
+base = "light"
+primaryColor = "#116bc1"
+textColor = "#242b3a"
+font = "sans serif"

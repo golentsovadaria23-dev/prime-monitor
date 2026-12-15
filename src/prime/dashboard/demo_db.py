@@ -69,6 +69,100 @@ CHECKS = [
 def _dims(d: dict[str, str] | None = None) -> str:
     return json.dumps(d or {}, ensure_ascii=False, sort_keys=True)
 
+TARIFFS = {"Базовый": (0.45, 249.0), "Расширенный": (0.55, 449.0)}
+CHANNELS = {"organic": 0.28, "performance": 0.25, "partner_telecom": 0.2, "social": 0.15, "crm": 0.07, "referral": 0.05}
+CAC = {"organic": 120.0, "performance": 1450.0, "partner_telecom": 900.0, "social": 1100.0, "crm": 300.0, "referral": 400.0}
+USAGE = ("до 60 мин", "60-300 мин", "от 300 мин")
+LIFETIME = ("до 30 дн.", "30-90 дн.", "от 90 дн.")
+DQ_RULES = {
+    "payments": [("payment_id", "not null"), ("subscription_id", "not null"), ("paid_at", "not null"),
+                 ("amount", "not null"), ("amount", "> 0 для success"), ("status", "допустимое значение")],
+    "subscriptions": [("subscription_id", "not null"), ("owner_client_id", "not null"), ("started_at", "not null"),
+                      ("ended_at", ">= started_at"), ("tariff_id", "not null")],
+    "clients": [("client_id", "not null"), ("registered_at", "not null"), ("acquisition_channel", "not null")],
+}
+
+
+def _dashboard_rows(d: date, m: dict[str, float], history: list[dict[str, float]],
+                    rnd: random.Random, spike: bool) -> list[tuple]:
+    """Агрегаты из docs/dashboard.md, которых нет среди метрик 1-7."""
+    D = d.isoformat()
+    rows: list[tuple] = []
+    week = history[-7:]
+
+    def add(name: str, win: str, value: float, dims: dict[str, str] | None = None) -> None:
+        rows.append((D, name, win, _dims(dims), value))
+
+    # Тарифы: доли платежей и цены.
+    for tariff, (share, price) in TARIFFS.items():
+        k = rnd.gauss(1, 0.03)
+        add("payments", "day", m["payments"] * share * k, {"tariff": tariff})
+        add("revenue", "day", m["payments"] * share * k * price * (1 - m["failed_share"]), {"tariff": tariff})
+        add("payments", "7d", sum(h["payments"] for h in week) * share, {"tariff": tariff})
+        add("revenue", "7d", sum(h["revenue"] for h in week) * share * price / 359, {"tariff": tariff})
+    rev7 = sum(h["revenue"] for h in week)
+    for ch, share in CHANNELS.items():
+        add("revenue", "7d", rev7 * share * rnd.gauss(1, 0.04), {"channel": ch})
+    first = rev7 * min(0.25, sum(h["new_subs"] for h in week) / max(1.0, sum(h["payments"] for h in week)))
+    add("revenue", "7d", first, {"stage": "first"})
+    add("revenue", "7d", rev7 - first, {"stage": "repeat"})
+
+    # Отмены по тарифу, сроку жизни, каналу и использованию.
+    c7 = sum(h["cancels"] for h in week)
+    for tariff, (share, _) in TARIFFS.items():
+        add("cancels", "day", m["cancels"] * (1 - share), {"tariff": tariff})
+        add("cancels", "7d", c7 * (1 - share), {"tariff": tariff})
+    life_share = (0.5, 0.3, 0.2) if spike else (0.3, 0.35, 0.35)
+    for band, share in zip(LIFETIME, life_share):
+        add("cancels", "day", m["cancels"] * share, {"lifetime": band})
+        add("cancels", "7d", c7 * share, {"lifetime": band})
+    ch_share = dict(CHANNELS)
+    if spike:
+        ch_share = {ch: (0.7 if ch == "partner_telecom" else v * 0.3 / 0.8) for ch, v in CHANNELS.items()}
+    for ch, share in ch_share.items():
+        add("cancels", "day", m["cancels"] * share, {"channel": ch})
+        for usage, us in zip(USAGE, (0.55, 0.3, 0.15)):
+            add("cancels", "day", round(m["cancels"] * share * us * rnd.gauss(1, 0.1)), {"channel": ch, "usage": usage})
+
+    # Маркетинг и CAC.
+    spend_day = 0.0
+    for ch, share in CHANNELS.items():
+        s = m["new_subs"] * share * CAC[ch] * rnd.gauss(1, 0.08)
+        spend_day += s
+        add("marketing_spend", "day", s, {"channel": ch})
+    add("marketing_spend", "day", spend_day)
+    m["marketing_spend"] = spend_day
+    add("marketing_spend", "7d", sum(h.get("marketing_spend", spend_day) for h in week))
+
+    # Воронка за 7 дней.
+    new7 = sum(h["new_subs"] for h in week)
+    add("funnel_registered", "7d", new7 * rnd.gauss(4.2, 0.1))
+    add("funnel_subscribed", "7d", new7 * rnd.gauss(1.3, 0.04))
+    add("funnel_trial", "7d", new7 * rnd.gauss(0.09, 0.01))
+    add("funnel_first_paid", "7d", new7 * rnd.gauss(0.92, 0.02))
+
+    add("paid_subs_7d", "7d", m["active_subs"] * rnd.gauss(0.24, 0.005))
+    life = rnd.gauss(70 if spike else 150, 8)
+    m["lifetime_days_avg"] = life
+    add("lifetime_days_avg", "day", life)
+    add("lifetime_revenue_avg", "day", life / 30 * 350 * rnd.gauss(1, 0.03))
+    known = [h.get("lifetime_days_avg", 150) * h["cancels"] for h in history[:-1]]
+    weight = sum(h["cancels"] for h in history[:-1])
+    add("alt_days_hist", "day", (300 * 60_000 + sum(known)) / (60_000 + weight))
+
+    # Полнота полей.
+    sizes = {"payments": m["payments"] / (1 - m["failed_share"]), "subscriptions": m["new_subs"] + m["cancels"],
+             "clients": m["new_subs"] * 4.2}
+    for table, rules in DQ_RULES.items():
+        for field, rule in rules:
+            checked = round(sizes[table])
+            bad = 0
+            if (field, rule) in {("acquisition_channel", "not null"), ("amount", "> 0 для success")}:
+                bad = max(0, round(rnd.gauss(0.02, 0.01) * checked)) if field == "acquisition_channel" else rnd.choice([0, 0, 0, 1, 2])
+            add("dq_checked", "day", checked, {"table": table, "field": field, "rule": rule})
+            add("dq_failed", "day", bad, {"table": table, "field": field, "rule": rule})
+    return rows
+
 
 def build(out: Path, start: date, end: date, seed: int = 7) -> Path:
     rnd = random.Random(seed)
@@ -115,15 +209,18 @@ def build(out: Path, start: date, end: date, seed: int = 7) -> Path:
         week = history[-7:]
         churn = sum(h["cancels"] for h in week) / week[0]["active_subs"]
 
-        rows = [(d.isoformat(), k, "day", _dims(), v) for k, v in m.items()]
+        rows = [(d.isoformat(), k, "day", _dims(), v) for k, v in m.items()
+                if k not in ("money_at_risk", "recovered_3d_share")]
+        rows.append((d.isoformat(), "recovered_3d_share", "7d", _dims(), m["recovered_3d_share"]))
         for k in ("revenue", "payments", "new_subs", "cancels", "money_at_risk"):
             rows.append((d.isoformat(), k, "7d", _dims(), sum(h[k] for h in week)))
         rows.append((d.isoformat(), "churn_7d", "7d", _dims(), churn))
         for method, share in (("card", 0.7), ("sbp", 0.2), ("wallet", 0.1)):
             f = failed * {"card": 1.0, "sbp": 0.6, "wallet": 1.7}[method] * rnd.gauss(1, 0.05)
             rows.append((d.isoformat(), "failed_share_by_method", "day", _dims({"method": method}), f))
-        for channel, share in (("site", 0.55), ("app", 0.3), ("partner_telecom", 0.15)):
+        for channel, share in CHANNELS.items():
             rows.append((d.isoformat(), "new_subs", "day", _dims({"channel": channel}), new * share))
+        rows += _dashboard_rows(d, m, history, rnd, d in spike)
 
         # Факторный анализ: 7 дней против предыдущих 7 (если истории хватает).
         if len(history) >= 14:
