@@ -49,3 +49,31 @@
 | 24.08 (данные за 23.08) | всплеск отмен | 14 215 отмен за день, из них 13 716 через `partner_telecom` (96 %); отток за 7 дней 15,2 % |
 
 Время расчёта одной даты: метрики около 4 с, факторный анализ около 2 с.
+
+## Агрегаты дашборда
+
+Договор с дашбордом: `docs/dashboard.md` (ветка дашборда). Код: `src/prime/analytics/dashboard.py`,
+запросы `src/prime/sql/dash_*.sql`. Их вызывает `compute_metrics` при утреннем запуске,
+результат пишется в `metrics_daily`, дашборд в ПРАЙМ не ходит. Выключаются `dashboard = false` в `[metrics]`.
+
+| Имя | Окно | Разрез | Запрос |
+|---|---|---|---|
+| `revenue`, `payments` | day, 7d | `tariff` | `dash_payments_by_tariff.sql` |
+| `revenue` | 7d | `channel`, `stage` (first/repeat) | `dash_revenue_by_channel_stage.sql` |
+| `cancels` | day, 7d | `tariff`, `lifetime` | `dash_cancels_profile.sql` |
+| `lifetime_days_avg`, `lifetime_revenue_avg` | day | | `dash_cancels_profile.sql` |
+| `cancels` | day | `channel` + `usage` (минуты за 30 дней до отмены) | `dash_cancels_by_channel_usage.sql` |
+| `marketing_spend` | day, 7d | итог и `channel` | `dash_marketing_spend.sql` |
+| `funnel_registered`, `funnel_subscribed`, `funnel_trial`, `funnel_first_paid` | 7d | | `dash_funnel.sql` |
+| `paid_subs_7d` | 7d | | `dash_paid_subs.sql` |
+| `alt_days_hist` | day | | `dash_alt_hist.sql` |
+| `dq_checked`, `dq_failed` | day | `table`, `field`, `rule` | `dash_dq.sql` |
+
+Замечания:
+* Пробная подписка не обязательный шаг: за неделю на 24.08 зарегистрировались 3 528 клиентов,
+  пробную оформили 32, а впервые заплатили 150. Поэтому добавлен шаг `funnel_subscribed`
+  (оформили любую подписку), последовательная воронка: registered → subscribed → first_paid.
+* `dq_*` это простые построчные правила для экрана качества данных. Проверки 1-7 из
+  спецификации (решают, доверять ли дню) живут отдельно в `checks.py`.
+* Время: одна дата с агрегатами дашборда около 15 с (в основном отмены по использованию
+  в дни всплеска отмен). Для пересчёта длинного периода можно выключить `dashboard`.

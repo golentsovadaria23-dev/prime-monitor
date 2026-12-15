@@ -69,3 +69,33 @@ def test_load_sql_schema_and_params():
     assert "prime.payments" in q and ":start" in q and ":end" in q
     with pytest.raises(ValueError):
         load_sql("payments_summary", "prime; drop table x")
+
+
+def test_dashboard_cancel_profile_sums_dims():
+    from prime.analytics.dashboard import cancel_profile
+
+    rows = [
+        {"tariff": "Базовый", "lifetime": "до 30 дн.", "cancels": 2, "days_sum": 30, "revenue_sum": Decimal("400")},
+        {"tariff": "Базовый", "lifetime": "от 90 дн.", "cancels": 1, "days_sum": 120, "revenue_sum": Decimal("1000")},
+        {"tariff": "Расширенный", "lifetime": "от 90 дн.", "cancels": 1, "days_sum": 250, "revenue_sum": 2600},
+    ]
+    out = {(m.name, tuple(m.dims.items())): m.value for m in cancel_profile(rows, "day")}
+    assert out[("cancels", (("tariff", "Базовый"),))] == 3
+    assert out[("cancels", (("lifetime", "от 90 дн."),))] == 2
+    assert out[("lifetime_days_avg", ())] == 100
+    assert out[("lifetime_revenue_avg", ())] == 1000
+
+
+def test_dashboard_revenue_splits_and_spend():
+    from prime.analytics.dashboard import revenue_splits, spend
+
+    rows = [
+        {"channel": "crm", "stage": "first", "revenue": Decimal("100")},
+        {"channel": "crm", "stage": "repeat", "revenue": Decimal("300")},
+        {"channel": "social", "stage": "repeat", "revenue": Decimal("50")},
+    ]
+    out = {tuple(m.dims.items()): m.value for m in revenue_splits(rows, "7d")}
+    assert out[(("channel", "crm"),)] == 400
+    assert out[(("stage", "repeat"),)] == 350
+    s = spend([{"channel": "crm", "spend": Decimal("10.5")}, {"channel": "social", "spend": 4}], "day")
+    assert s[0].dims == {} and s[0].value == 14.5

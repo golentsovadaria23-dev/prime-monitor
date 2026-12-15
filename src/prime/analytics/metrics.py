@@ -147,4 +147,10 @@ def compute_metrics(
     out.append(
         MetricValue("recovered_3d_share", "7d", ratio(rec["n_recovered"], rec["n_failed_subs"]))
     )
+
+    # Агрегаты дашборда (docs/dashboard.md). Отключаются dashboard = false в [metrics].
+    if (params or {}).get("dashboard", True):
+        from prime.analytics.dashboard import dashboard_metrics
+
+        out += dashboard_metrics(conn, report_date, schema=schema, params=params)
     return out
