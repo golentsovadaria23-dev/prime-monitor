@@ -13,6 +13,8 @@
   он идёт в ClickHouse. В ClickHouse курса у `prime.payments` нет `subscription_id`, поэтому туда вынесен только `payments_summary` (выручка и число платежей); запросы с соединениями
   подписок, клиентов и тарифов остаются в PostgreSQL.
 * Сверка двух источников на неделе перед датой: `uv run python -m prime.db --date 2026-08-24`.
+  Результат 15.12.2026: в ClickHouse у `prime.payments` только `paid_at`, `status`, `amount`;
+  `payments_summary` за неделю 17-23.08 совпадает, PostgreSQL 3,6 с, ClickHouse 0,35 с.
 
 Код: `src/prime/analytics/metrics.py`, `src/prime/analytics/factor.py`, запросы в `src/prime/sql/`.
 
