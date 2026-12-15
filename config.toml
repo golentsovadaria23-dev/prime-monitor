@@ -39,6 +39,7 @@ duplicate_window_minutes = 60  # проверка 6: повторное спис
 
 [metrics]
 recovery_days = 3   # метрика 7: за сколько дней считаем списание восстановленным
+dashboard = true    # считать агрегаты дашборда (docs/dashboard.md); false ускоряет пересчёт периода
 
 [alerts]
 k = 3.0                    # норма = медиана того же дня недели + k * MAD
