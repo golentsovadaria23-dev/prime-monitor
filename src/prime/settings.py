@@ -22,11 +22,24 @@ OUT_CHOICES = ("telegram", "stdout", "file")
 
 
 @dataclass(frozen=True)
+class ClickHouse:
+    """Подключение к ClickHouse ПРАЙМ: переменные CH_* из .env (бот курса, /db)."""
+
+    host: str
+    port: int
+    user: str
+    password: str = field(repr=False, default="")
+    database: str = "default"
+    secure: bool = True
+
+
+@dataclass(frozen=True)
 class Secrets:
     """Секреты из .env. В журнал и в исключения не попадают (см. log.py)."""
 
     prime_dsn: str | None
     telegram_token: str | None
+    clickhouse: ClickHouse | None = field(repr=False, default=None)
 
     def require_dsn(self) -> str:
         if not self.prime_dsn:
@@ -69,12 +82,28 @@ class Config:
         return dict(self.stages.get(name, {}))
 
 
+def _load_clickhouse() -> ClickHouse | None:
+    """CH_* из окружения. Если CH_HOST не задан, ClickHouse не используется."""
+    host = os.environ.get("CH_HOST")
+    if not host:
+        return None
+    return ClickHouse(
+        host=host,
+        port=int(os.environ.get("CH_PORT") or 8443),
+        user=os.environ.get("CH_USER") or "default",
+        password=os.environ.get("CH_PASSWORD") or "",
+        database=os.environ.get("CH_DATABASE") or "default",
+        secure=(os.environ.get("CH_SECURE") or "true").strip().lower() in ("1", "true", "yes"),
+    )
+
+
 def load_secrets() -> Secrets:
     """Прочитать секреты из .env (ищется вверх от текущей папки) и окружения."""
     load_dotenv(find_dotenv(usecwd=True))
     return Secrets(
         prime_dsn=os.environ.get("PRIME_DSN") or None,
         telegram_token=os.environ.get("TELEGRAM_BOT_TOKEN") or None,
+        clickhouse=_load_clickhouse(),
     )
 
 

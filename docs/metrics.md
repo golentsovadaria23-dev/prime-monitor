@@ -1,5 +1,19 @@
 # Метрики и факторный анализ: как считаем
 
+## Поток данных
+
+```text
+ПРАЙМ: PostgreSQL и ClickHouse   --раз в день, только агрегаты-->   data/prime.db   -->   дашборд, сводка
+        (db.py, sql/)                    (metrics.py, dashboard.py)      (storage.py)        (читают только локальную базу)
+```
+
+* `db.get_sources()` открывает PostgreSQL (`PRIME_DSN`) и, если в `.env` есть `CH_*`, ClickHouse
+  (подключение как в ДЗ-4: `clickhouse_connect`, порт числом, `secure=True`).
+* Запрос `sql/<имя>.sql` идёт в PostgreSQL. Если есть `sql/ch/<имя>.sql` и ClickHouse настроен,
+  он идёт в ClickHouse. Сейчас там агрегаты по одной таблице платежей; запросы с соединениями
+  подписок, клиентов и тарифов остаются в PostgreSQL.
+* Сверка двух источников на неделе перед датой: `uv run python -m prime.db --date 2026-08-24`.
+
 Код: `src/prime/analytics/metrics.py`, `src/prime/analytics/factor.py`, запросы в `src/prime/sql/`.
 
 Отчёт за дату D описывает сутки D-1. Окна в UTC, границы полуоткрытые:

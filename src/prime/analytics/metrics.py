@@ -106,10 +106,10 @@ def compute_metrics(
     win = windows(report_date)
 
     for name, (start, end) in win.items():
-        params = {"start": utc_midnight(start), "end": utc_midnight(end)}
-        out += payment_metrics(fetch_one(conn, "payments_summary", params, schema), name)
-        out += flow_metrics(fetch_all(conn, "subs_flow_by_channel", params, schema), name)
-        out += method_metrics(fetch_all(conn, "payments_by_method", params, schema), name)
+        qp = {"start": utc_midnight(start), "end": utc_midnight(end)}
+        out += payment_metrics(fetch_one(conn, "payments_summary", qp, schema), name)
+        out += flow_metrics(fetch_all(conn, "subs_flow_by_channel", qp, schema), name)
+        out += method_metrics(fetch_all(conn, "payments_by_method", qp, schema), name)
 
     # Метрика 4: активные на конец отчётного дня (момент D).
     active_end = fetch_one(conn, "subs_active", {"at": utc_midnight(report_date)}, schema)

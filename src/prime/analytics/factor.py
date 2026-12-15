@@ -80,11 +80,11 @@ def factor_analysis(
 ) -> FactorResult:
     """Факторный анализ для даты отчёта: запрос к базе + цепные подстановки."""
     w = weeks(report_date)
-    params = {
+    qp = {
         "base_start": utc_midnight(w["base"][0]),
         "base_end": utc_midnight(w["base"][1]),
         "cur_start": utc_midnight(w["current"][0]),
         "cur_end": utc_midnight(w["current"][1]),
     }
-    rows = {r["week"]: r for r in fetch_all(conn, "factor_inputs", params, schema)}
+    rows = {r["week"]: r for r in fetch_all(conn, "factor_inputs", qp, schema)}
     return chain_substitution(factors_from_row(rows["base"]), factors_from_row(rows["current"]))

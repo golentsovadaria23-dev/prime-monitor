@@ -99,3 +99,44 @@ def test_dashboard_revenue_splits_and_spend():
     assert out[(("stage", "repeat"),)] == 350
     s = spend([{"channel": "crm", "spend": Decimal("10.5")}, {"channel": "social", "spend": 4}], "day")
     assert s[0].dims == {} and s[0].value == 14.5
+
+
+class _FakeCH:
+    def __init__(self):
+        self.calls = []
+
+    def query(self, sql, parameters):
+        self.calls.append((sql, parameters))
+
+        class R:
+            def named_results(self_inner):
+                return iter([{"revenue": Decimal("10"), "n_success": 1, "n_failed": 0}])
+
+        return R()
+
+
+def test_primedb_routes_to_clickhouse_when_variant_exists():
+    from datetime import datetime, UTC
+
+    from prime.db import PrimeDB, fetch_one, has_ch_variant
+
+    ch = _FakeCH()
+    db = PrimeDB(pg=None, ch=ch)
+    assert has_ch_variant("payments_summary") and not has_ch_variant("subs_active")
+    row = fetch_one(db, "payments_summary", {"start": datetime(2026, 8, 23, tzinfo=UTC), "end": datetime(2026, 8, 24, tzinfo=UTC)})
+    assert row["n_success"] == 1
+    sql, params = ch.calls[0]
+    assert "prime.payments" in sql and "{start:DateTime64(6, 'UTC')}" in sql
+    assert params == {"start": "2026-08-23 00:00:00.000000", "end": "2026-08-24 00:00:00.000000"}
+
+
+def test_load_clickhouse_settings(monkeypatch):
+    from prime.settings import _load_clickhouse
+
+    monkeypatch.delenv("CH_HOST", raising=False)
+    assert _load_clickhouse() is None
+    monkeypatch.setenv("CH_HOST", "ch.example")
+    monkeypatch.setenv("CH_PORT", "9440")
+    monkeypatch.setenv("CH_SECURE", "true")
+    ch = _load_clickhouse()
+    assert ch.port == 9440 and ch.secure and "password" not in repr(ch)
