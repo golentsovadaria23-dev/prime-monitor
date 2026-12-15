@@ -91,10 +91,18 @@ def _stub_rules(result: DayResult, *, history: Callable, params: dict) -> list[A
 
 
 def _stub_incidents(
-    open_incidents: list[Incident], anomalies: list[Anomaly], report_date: date, *, params: dict
+    open_incidents: list[Incident],
+    anomalies: list[Anomaly],
+    report_date: date,
+    *,
+    params: dict,
+    day_trusted: bool = True,
 ) -> IncidentUpdate:
-    """Простейшая логика: новое событие открывает инцидент, пропавшее закрывает."""
+    """Простейшая логика: новое событие открывает инцидент, пропавшее закрывает.
+    В недостоверный день ничего не закрываем: правила не запускались."""
     by_key = {i.key: i for i in open_incidents}
+    if not day_trusted:
+        return IncidentUpdate(still_open=list(open_incidents))
     fired = {a.key: a for a in anomalies}
     opened = [
         Incident(key=a.key, metric=a.metric, opened_on=report_date, reason=a.message)
@@ -213,7 +221,11 @@ def run_day(
         result.anomalies = list(stage("rules")(result, history=history, params=options.stage("alerts")))
 
     result.incidents = stage("incidents")(
-        storage.open_incidents(store), result.anomalies, report_date, params=options.stage("alerts")
+        storage.open_incidents(store),
+        result.anomalies,
+        report_date,
+        params=options.stage("alerts"),
+        day_trusted=result.day_trusted,
     )
     result.report = stage("report")(result, params=options.stage("report"))
 

@@ -214,3 +214,16 @@ def test_mask_secrets():
     )
     assert "p@ss" not in s.replace("alice:***@", "")
     assert "AAHdq" not in s and "abc123" not in s
+
+
+def test_untrusted_day_keeps_incidents_open(store, monkeypatch):
+    anomaly = Anomaly("cancels_above_norm", "cancels", 14120, 250, "Отмены ⚠")
+    opts = pipeline.RunOptions(send=False)
+    monkeypatch.setitem(pipeline._resolved, "rules", lambda *a, **k: [anomaly])
+    pipeline.run_day(date(2026, 3, 2), engine=None, store=store, options=opts)
+    monkeypatch.setitem(
+        pipeline._resolved, "checks", lambda *a, **k: [CheckResult(1, "даты на месте", False, True)]
+    )
+    res = pipeline.run_day(date(2026, 3, 3), engine=None, store=store, options=opts)
+    assert res.incidents.closed == []
+    assert [i.key for i in storage.open_incidents(store)] == ["cancels_above_norm"]

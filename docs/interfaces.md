@@ -35,7 +35,7 @@
 | Метрики | `prime.analytics.metrics.compute_metrics` | `(engine, report_date, *, schema, params)` | `list[MetricValue]` |
 | Факторный анализ | `prime.analytics.factor.factor_analysis` | `(engine, report_date, *, schema, params)` | `FactorResult \| None` |
 | Правила | `prime.alerts.rules.evaluate` | `(result, *, history, params)` | `list[Anomaly]` |
-| Инциденты | `prime.alerts.incidents.update_incidents` | `(open_incidents, anomalies, report_date, *, params)` | `IncidentUpdate` |
+| Инциденты | `prime.alerts.incidents.update_incidents` | `(open_incidents, anomalies, report_date, *, params, day_trusted)` | `IncidentUpdate` |
 | Сводка | `prime.report.build_report` | `(result, *, params)` | `Report` |
 | Telegram | `prime.notify.telegram.send_report` | `(report, *, token, chat_id)` | `None` |
 | Хук алёрта | `prime.notify.hooks.on_alert` | `(incident, result)` | `None` |
@@ -61,7 +61,20 @@
   `before`. Норма по дню недели берётся отсюда.
 * `Anomaly.key`: устойчивый ключ события (`cancels_above_norm`). Пока
   инцидент с этим ключом открыт, новый не открывается и сообщение не уходит.
+* `day_trusted` в инцидентах: в недостоверный день правила не запускаются,
+  поэтому открытые инциденты не закрываются, а остаются в `still_open`.
+* Имена метрик, на которые опираются правила (окно `day`): `cancels` (итог
+  и разрез `channel`), `failed_share`, `revenue`, `new_subs`.
 * `on_alert` вызывается один раз на каждый новый инцидент после отправки сводки.
+
+## Заготовки
+
+В ветке каркаса лежат заготовки модулей, которые ещё никто не пишет:
+`checks.py` (7 функций проверок и `run_checks`; готовую проверку добавляют
+в список `ENABLED`), `notify/hooks.py` (`on_alert` пока пишет в журнал) и
+`investigator/` (`python -m prime.investigator --incident <id>`). Остальные
+модули этапов пишутся в своих ветках. `tests/test_interfaces.py` сверяет
+подписи настоящих функций этапов с заглушками из `pipeline.STAGES`.
 
 ## Порядок внутри дня
 
