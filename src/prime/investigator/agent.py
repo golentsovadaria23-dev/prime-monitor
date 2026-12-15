@@ -19,7 +19,7 @@ class Finding:
 def investigate(incident_id: int, *, engine: Any, db_path: Path, params: dict) -> Finding:
     """Расследовать инцидент: найти разрез, в котором сосредоточено отклонение.
 
-    engine — подключение к ПРАЙМ (только чтение), db_path — data/prime.db,
-    params — раздел [investigator] config.toml.
+    engine: подключение к ПРАЙМ (только чтение), db_path: data/prime.db,
+    params: раздел [investigator] config.toml.
     """
     raise NotImplementedError
