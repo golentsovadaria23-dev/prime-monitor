@@ -46,7 +46,7 @@ def cfg_path(tmp_path, monkeypatch):
     monkeypatch.delenv("PRIME_DSN", raising=False)
     monkeypatch.chdir(tmp_path)
     path = tmp_path / "config.toml"
-    path.write_text(CONFIG.format(db=tmp_path / "prime.db", logs=tmp_path / "logs"), encoding="utf-8")
+    path.write_text(CONFIG.format(db=(tmp_path / "prime.db").as_posix(), logs=(tmp_path / "logs").as_posix()), encoding="utf-8")
     return path
 
 

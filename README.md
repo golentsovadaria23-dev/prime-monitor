@@ -93,7 +93,25 @@ uv run prime report --date 2026-08-24                    # отчёт за да�
 uv run prime report --next                               # следующий необработанный день (для расписания)
 uv run prime report --start 2026-03-01 --end 2026-03-31 --no-send   # пересчёт периода
 uv run prime report --date 2026-08-24 --out stdout       # без Telegram
+uv run prime bot                                         # бот: приветствие в чатах и ответы агента
 ```
+
+### Telegram-бот
+
+* Сводка уходит в каждый чат из `TELEGRAM_CHAT_IDS` в `.env` (через запятую)
+  и `[telegram] chat_id` в `config.toml` (строка или массив). Если один чат
+  недоступен, остальные всё равно получают сводку, а при повторном запуске
+  досылается только недошедшее.
+* `prime bot` работает постоянно. Когда бота добавляют в чат, он рассказывает
+  о себе и присылает chat_id этого чата с инструкцией. Команда `/chatid`
+  делает то же в любой момент.
+* Вопрос агенту: `@имя_бота какая выручка была 24.08?`, ответ на сообщение
+  бота или `/ask вопрос`. Агент (Claude, `ANTHROPIC_API_KEY` в `.env`) читает
+  только локальную `data/prime.db` и только на чтение, и отвечает лишь в
+  подключённых чатах.
+* Чтобы в группе работали простые упоминания, отключите privacy mode:
+  в @BotFather `/setprivacy` → бот → `Disable`, затем удалите бота из группы
+  и добавьте снова. Без этого работают `/ask@имя_бота` и ответы на сообщения бота.
 
 ### Планируемая структура
 
@@ -120,8 +138,11 @@ src/prime/
 │   └── incidents.py     # открытие и закрытие инцидентов, одно событие = одно сообщение
 ├── report.py            # текст сводки и каскадная диаграмма
 ├── notify/
-│   ├── telegram.py      # sendMessage, sendPhoto
+│   ├── telegram.py      # sendMessage, sendPhoto, сводка в несколько чатов
 │   └── hooks.py         # on_alert(incident): Telegram и агент-расследователь
+├── bot/
+│   ├── listener.py      # prime bot: приветствие с chat_id, упоминания, long polling
+│   └── agent.py         # агент для быстрых вопросов: Claude + SELECT к data/prime.db
 ├── dashboard/app.py     # Streamlit, читает только data/prime.db
 └── investigator/        # агент-расследователь (отдельный процесс)
 tests/                   # тесты кода (pytest)
@@ -169,11 +190,57 @@ config.toml              # пороги, k, стартовая и последн
 | 3.6 | Инциденты: открытие, закрытие, без повторов | `alerts/incidents.py` | Даша | Матвей | ⬜ |
 | 3.7 | Telegram: сводка и предупреждения, вывод в консоль или файл | `notify/telegram.py`, `report.py` | Даша | Матвей | ⬜ |
 | 3.8 | Дашборд Streamlit | `dashboard/app.py` | Даша | Матвей | ⬜ |
-| 3.9 | Расписание и продолжение с первого необработанного дня | `deploy/` | | Матвей | ⬜ |
+| 3.9 | Расписание и продолжение с первого необработанного дня | `deploy/` | | Матвей | 🟡 |
 | 4 | Прогон проверочных дат: 15.04, 02.03, 23.08, 31.08, 10.06 | `tests/` | Даша | Матвей | ⬜ |
-| 9 | Сервер: Linux в VirtualBox, cron, автозапуск, сообщение о сбое | `deploy/`, README | | Матвей | ⬜ |
+| 9 | Сервер: Linux в VirtualBox, cron, автозапуск, сообщение о сбое | `deploy/`, README | | Матвей | 🟡 |
 | доп. | Агент-расследователь по алёрту | `notify/hooks.py`, `investigator/` | | Матвей | ⬜ |
 | 7 | Документы: README, `КОМАНДА.md`, `ДЕКЛАРАЦИЯ-ИИ-ЭКЗАМЕН.md` | | Даша | все | ⬜ |
+
+---
+
+## Расписание и сервер
+
+Подробная пошаговая инструкция: [deploy/README.md](deploy/README.md).
+
+Каждый запуск по расписанию выполняет `deploy/run.sh`, а тот вызывает
+`prime report --next`: обрабатывается первая дата из периода в `config.toml`,
+которой ещё нет в `processed_days`. Поэтому после сбоя или выключенного
+компьютера система продолжает с первого необработанного дня. Если запуск упал,
+в Telegram приходит короткое сообщение с датой и типом ошибки, без секретов.
+
+**На ноутбуке (macOS).** Отдельный клон в `~/work/prime-monitor` (папки
+«Рабочий стол» и «Документы» закрыты от launchd), затем:
+
+```bash
+deploy/macos/install.sh                 # каждый день в 09:00
+deploy/macos/install.sh --every-minute  # для демонстрации
+```
+
+**На сервере.** Ubuntu Server 26.04 LTS в VirtualBox на домашнем
+Windows-компьютере, который не выключается. Система работает от отдельного
+пользователя `prime`, `.env` лежит только на сервере с правами `600`,
+cron запускает `run.sh` раз в сутки, виртуальная машина стартует сама при
+включении Windows.
+
+Развернуть на чистом сервере (подробно в [deploy/README.md](deploy/README.md#2-сервер-ubuntu-server-в-virtualbox-на-домашнем-windows-компьютере)):
+
+```bash
+sudo adduser --disabled-password --gecos "" prime && sudo -iu prime
+curl -LsSf https://astral.sh/uv/install.sh | sh && source ~/.local/bin/env
+git clone https://github.com/golentsovadaria23-dev/prime-monitor.git && cd prime-monitor
+uv sync
+cp .env.example .env && chmod 600 .env && nano .env
+uv run prime report --date 2026-06-10 --out stdout --no-send   # сначала ручной запуск
+deploy/linux/install_cron.sh                                   # потом расписание
+```
+
+Обновить до новой версии:
+
+```bash
+cd ~/prime-monitor && git pull && uv sync
+```
+
+Журнал автоматических запусков за 7 дней: `uv run python deploy/show_runs.py`.
 
 ---
 

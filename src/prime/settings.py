@@ -40,6 +40,10 @@ class Secrets:
     prime_dsn: str | None
     telegram_token: str | None
     clickhouse: ClickHouse | None = field(repr=False, default=None)
+    # Чаты для сводок из TELEGRAM_CHAT_IDS (через запятую). Секретом не являются,
+    # но в .env их удобно дописывать прямо на сервере, не трогая config.toml.
+    telegram_chat_ids: tuple[str, ...] = ()
+    anthropic_api_key: str | None = field(repr=False, default=None)
 
     def require_dsn(self) -> str:
         if not self.prime_dsn:
@@ -75,7 +79,7 @@ class Config:
     log_level: str = "INFO"
     out: str = "telegram"
     out_dir: Path = Path("reports")
-    telegram_chat_id: str = ""
+    telegram_chat_ids: tuple[str, ...] = ()
     stages: dict[str, dict[str, Any]] = field(default_factory=dict)
 
     def stage_params(self, name: str) -> dict[str, Any]:
@@ -97,6 +101,24 @@ def _load_clickhouse() -> ClickHouse | None:
     )
 
 
+def parse_chat_ids(value: Any) -> tuple[str, ...]:
+    """chat_id из config.toml или .env: строка (можно через запятую) или массив.
+    Пустые значения отбрасываются, повторы убираются, порядок сохраняется."""
+    if value is None:
+        return ()
+    items = value if isinstance(value, (list, tuple)) else str(value).split(",")
+    out: list[str] = []
+    for item in items:
+        text = str(item).strip()
+        if text and text not in out:
+            out.append(text)
+    return tuple(out)
+
+
+def merge_chat_ids(*groups: tuple[str, ...]) -> tuple[str, ...]:
+    return parse_chat_ids([c for g in groups for c in g])
+
+
 def load_secrets() -> Secrets:
     """Прочитать секреты из .env (ищется вверх от текущей папки) и окружения."""
     load_dotenv(find_dotenv(usecwd=True))
@@ -104,6 +126,8 @@ def load_secrets() -> Secrets:
         prime_dsn=os.environ.get("PRIME_DSN") or None,
         telegram_token=os.environ.get("TELEGRAM_BOT_TOKEN") or None,
         clickhouse=_load_clickhouse(),
+        telegram_chat_ids=parse_chat_ids(os.environ.get("TELEGRAM_CHAT_IDS")),
+        anthropic_api_key=os.environ.get("ANTHROPIC_API_KEY") or None,
     )
 
 
@@ -149,6 +173,6 @@ def load_config(path: Path | str = DEFAULT_CONFIG) -> Config:
         log_level=raw.get("logging", {}).get("level", "INFO"),
         out=out,
         out_dir=Path(report.get("dir", "reports")),
-        telegram_chat_id=str(raw.get("telegram", {}).get("chat_id", "")),
+        telegram_chat_ids=parse_chat_ids(raw.get("telegram", {}).get("chat_id")),
         stages=stages,
     )
