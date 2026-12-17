@@ -190,11 +190,57 @@ config.toml              # пороги, k, стартовая и последн
 | 3.6 | Инциденты: открытие, закрытие, без повторов | `alerts/incidents.py` | Даша | Матвей | ⬜ |
 | 3.7 | Telegram: сводка и предупреждения, вывод в консоль или файл | `notify/telegram.py`, `report.py` | Даша | Матвей | ⬜ |
 | 3.8 | Дашборд Streamlit | `dashboard/app.py` | Даша | Матвей | ⬜ |
-| 3.9 | Расписание и продолжение с первого необработанного дня | `deploy/` | | Матвей | ⬜ |
+| 3.9 | Расписание и продолжение с первого необработанного дня | `deploy/` | | Матвей | 🟡 |
 | 4 | Прогон проверочных дат: 15.04, 02.03, 23.08, 31.08, 10.06 | `tests/` | Даша | Матвей | ⬜ |
-| 9 | Сервер: Linux в VirtualBox, cron, автозапуск, сообщение о сбое | `deploy/`, README | | Матвей | ⬜ |
+| 9 | Сервер: Linux в VirtualBox, cron, автозапуск, сообщение о сбое | `deploy/`, README | | Матвей | 🟡 |
 | доп. | Агент-расследователь по алёрту | `notify/hooks.py`, `investigator/` | | Матвей | ⬜ |
 | 7 | Документы: README, `КОМАНДА.md`, `ДЕКЛАРАЦИЯ-ИИ-ЭКЗАМЕН.md` | | Даша | все | ⬜ |
+
+---
+
+## Расписание и сервер
+
+Подробная пошаговая инструкция: [deploy/README.md](deploy/README.md).
+
+Каждый запуск по расписанию выполняет `deploy/run.sh`, а тот вызывает
+`prime report --next`: обрабатывается первая дата из периода в `config.toml`,
+которой ещё нет в `processed_days`. Поэтому после сбоя или выключенного
+компьютера система продолжает с первого необработанного дня. Если запуск упал,
+в Telegram приходит короткое сообщение с датой и типом ошибки, без секретов.
+
+**На ноутбуке (macOS).** Отдельный клон в `~/work/prime-monitor` (папки
+«Рабочий стол» и «Документы» закрыты от launchd), затем:
+
+```bash
+deploy/macos/install.sh                 # каждый день в 09:00
+deploy/macos/install.sh --every-minute  # для демонстрации
+```
+
+**На сервере.** Ubuntu Server 26.04 LTS в VirtualBox на домашнем
+Windows-компьютере, который не выключается. Система работает от отдельного
+пользователя `prime`, `.env` лежит только на сервере с правами `600`,
+cron запускает `run.sh` раз в сутки, виртуальная машина стартует сама при
+включении Windows.
+
+Развернуть на чистом сервере (подробно в [deploy/README.md](deploy/README.md#2-сервер-ubuntu-server-в-virtualbox-на-домашнем-windows-компьютере)):
+
+```bash
+sudo adduser --disabled-password --gecos "" prime && sudo -iu prime
+curl -LsSf https://astral.sh/uv/install.sh | sh && source ~/.local/bin/env
+git clone https://github.com/golentsovadaria23-dev/prime-monitor.git && cd prime-monitor
+uv sync
+cp .env.example .env && chmod 600 .env && nano .env
+uv run prime report --date 2026-06-10 --out stdout --no-send   # сначала ручной запуск
+deploy/linux/install_cron.sh                                   # потом расписание
+```
+
+Обновить до новой версии:
+
+```bash
+cd ~/prime-monitor && git pull && uv sync
+```
+
+Журнал автоматических запусков за 7 дней: `uv run python deploy/show_runs.py`.
 
 ---
 
