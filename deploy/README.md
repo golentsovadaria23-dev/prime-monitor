@@ -231,6 +231,24 @@ ssh -t -i C:\keys\prime_server -p 2222 prime_admin@127.0.0.1 "nano ~/prime-monit
 
 Сохранить в nano: Ctrl+O, Enter; выйти: Ctrl+X.
 
+Другой способ, если в окне VirtualBox или nano не работает буфер обмена:
+заполнить `.env` на Windows в Блокноте и скопировать на сервер по SSH.
+
+```powershell
+notepad "C:\Users\Юлианна\Desktop\Matvey\prime-monitor\.env"
+scp -i C:\keys\prime_server -P 2222 "C:\Users\Юлианна\Desktop\Matvey\prime-monitor\.env" prime_admin@127.0.0.1:prime-monitor/.env
+ssh -i C:\keys\prime_server -p 2222 prime_admin@127.0.0.1 "sed -i 's/\r$//' ~/prime-monitor/.env; chmod 600 ~/prime-monitor/.env"
+```
+
+* у `scp` порт задаётся заглавной `-P`, у `ssh` строчной `-p`;
+* `sed` убирает виндовые концы строк (`\r`): иначе невидимый символ попадёт
+  в конец каждого значения и, например, пароль к базе не подойдёт;
+* `chmod 600`: файл читает только `prime_admin`.
+
+`prime report` читает `.env` при каждом запуске. Бот перечитывает на лету
+только `TELEGRAM_CHAT_IDS`; после правки токена или `LLM_*` его нужно
+перезапустить (`sudo systemctl restart prime-bot`).
+
 Ручная проверка до расписания, с выводом в консоль:
 
 ```bash
