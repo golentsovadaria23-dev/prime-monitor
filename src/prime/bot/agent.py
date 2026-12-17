@@ -1,30 +1,43 @@
-"""Агент для быстрых вопросов из Telegram: Claude + чтение локальной базы.
+"""Агент для быстрых вопросов из Telegram: локальная модель + чтение локальной базы.
 
 Вопрос из чата («какая выручка была 24.08?», «какие инциденты открыты?»)
-уходит в Claude вместе с двумя инструментами:
+уходит в локально развёрнутую модель вместе с двумя инструментами:
 
 * list_tables: какие таблицы и колонки есть в data/prime.db;
 * run_sql: один SELECT к data/prime.db, база открыта только на чтение.
 
-Цикл «модель → инструмент → модель» ведёт tool runner из SDK anthropic.
-Ключ берётся из ANTHROPIC_API_KEY в .env. Агент ничего не меняет:
+Модель вызывается через OpenAI-совместимый API (POST {base_url}/chat/completions
+с tools): его отдают Ollama, llama.cpp (llama-server), LM Studio и vLLM, так что
+рантайм меняется без правки кода. Настройки в .env:
+
+    LLM_BASE_URL=http://10.0.2.2:11434/v1   # Ollama на Windows-хосте, если бот в ВМ VirtualBox (NAT)
+    LLM_MODEL=qwen3:8b                      # модель с поддержкой вызова инструментов
+    LLM_API_KEY=                            # обычно не нужен локальному рантайму
+
+Данные никуда, кроме этого адреса, не уходят. Агент ничего не меняет:
 база открывается в режиме ro, а запросы, кроме SELECT и WITH, отклоняются.
 """
 
 from __future__ import annotations
 
+import json
 import logging
 import re
 import sqlite3
+from collections.abc import Callable
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+import httpx
+
 log = logging.getLogger(__name__)
 
-MODEL = "claude-opus-5-5"
 MAX_ROWS = 200
 MAX_CELL = 300
+MAX_STEPS = 8  # сколько раз модель может вызвать инструменты за один вопрос
 TELEGRAM_SAFE = 3500  # ответ агента должен уместиться в одно сообщение
+TIMEOUT = httpx.Timeout(180.0, connect=10.0)  # локальная модель на CPU может думать долго
 
 SYSTEM = """Ты помощник сервиса мониторинга ПРАЙМ (подписочный сервис). \
 Отвечаешь в Telegram-чате команды на быстрые вопросы о метриках, проверках \
@@ -42,16 +55,56 @@ SYSTEM = """Ты помощник сервиса мониторинга ПРАЙ
 Как работать:
 - Сначала посмотри, какие названия метрик есть (SELECT DISTINCT name FROM metrics_daily), \
 не угадывай их.
-- Считай цифры запросами, не придумывай. Если данных нет, так и скажи.
+- Считай цифры запросами через инструмент run_sql, не придумывай. Если данных нет, так и скажи.
 - Отвечай по-русски, коротко: 1-6 строк простым текстом без Markdown-разметки. \
 Числа с разделителями разрядов, деньги в рублях.
 - Если вопрос не про мониторинг ПРАЙМ, вежливо скажи, что ты отвечаешь только на вопросы о мониторинге."""
 
+TOOLS = [
+    {
+        "type": "function",
+        "function": {
+            "name": "list_tables",
+            "description": "Показать таблицы локальной базы мониторинга, их колонки и число строк.",
+            "parameters": {"type": "object", "properties": {}, "required": []},
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "run_sql",
+            "description": "Выполнить один запрос SELECT (SQLite) к базе мониторинга и вернуть строки.",
+            "parameters": {
+                "type": "object",
+                "properties": {"query": {"type": "string", "description": "один SELECT или WITH ... SELECT"}},
+                "required": ["query"],
+            },
+        },
+    },
+]
+
 _ALLOWED = re.compile(r"^\s*(select|with)\b", re.IGNORECASE)
+_THINK = re.compile(r"<think>.*?</think>", re.DOTALL)  # рассуждения некоторых моделей (qwen3, deepseek-r1)
 
 
 class AgentError(RuntimeError):
     """Агент не смог ответить. Текст безопасен для чата."""
+
+
+@dataclass(frozen=True)
+class LLMSettings:
+    """Где живёт локальная модель. Собирает settings.load_secrets из .env."""
+
+    base_url: str | None = None
+    model: str | None = None
+    api_key: str | None = None
+
+    def require(self) -> None:
+        if not self.base_url or not self.model:
+            raise AgentError("Агент не настроен: в .env нужны LLM_BASE_URL и LLM_MODEL")
+
+
+# ---------------------------------------------------------------- инструменты
 
 
 def _connect_ro(db_path: Path) -> sqlite3.Connection:
@@ -98,47 +151,74 @@ def run_sql_text(db_path: Path, query: str) -> str:
     return "\n".join(out)
 
 
-def answer(question: str, *, db_path: Path, api_key: str | None = None, client: Any = None) -> str:
+def _run_tool(name: str, raw_args: Any, db_path: Path) -> str:
+    try:
+        args = json.loads(raw_args) if isinstance(raw_args, str) else dict(raw_args or {})
+    except ValueError:
+        return "Ошибка: аргументы инструмента не в формате JSON"
+    try:
+        if name == "list_tables":
+            return list_tables_text(db_path)
+        if name == "run_sql":
+            query = str(args.get("query", ""))
+            log.info("Агент: SQL %s", query[:200])
+            return run_sql_text(db_path, query)
+    except AgentError as exc:
+        return f"Ошибка: {exc}"
+    return f"Ошибка: нет инструмента {name}"
+
+
+# ---------------------------------------------------------------- модель
+
+
+def _chat(client: httpx.Client, llm: LLMSettings, messages: list[dict]) -> dict:
+    headers = {"Authorization": f"Bearer {llm.api_key}"} if llm.api_key else {}
+    url = llm.base_url.rstrip("/") + "/chat/completions"
+    try:
+        resp = client.post(url, headers=headers, json={
+            "model": llm.model, "messages": messages, "tools": TOOLS, "temperature": 0.1, "stream": False,
+        })
+    except httpx.HTTPError as exc:
+        raise AgentError(f"Локальная модель недоступна ({type(exc).__name__}): проверьте, что рантайм запущен") from exc
+    if resp.status_code != 200:
+        raise AgentError(f"Локальная модель ответила ошибкой HTTP {resp.status_code}: {resp.text[:200]}")
+    try:
+        return resp.json()["choices"][0]["message"]
+    except (ValueError, KeyError, IndexError) as exc:
+        raise AgentError("Локальная модель вернула ответ в неожиданном формате") from exc
+
+
+def answer(
+    question: str,
+    *,
+    db_path: Path,
+    llm: LLMSettings,
+    client: httpx.Client | None = None,
+    on_step: Callable[[str], None] | None = None,
+) -> str:
     """Ответить на вопрос из чата. client можно подменить в тестах."""
-    if client is None:
-        import anthropic
-
-        if not api_key:
-            raise AgentError("Агент не настроен: нет ANTHROPIC_API_KEY в .env")
-        client = anthropic.Anthropic(api_key=api_key, timeout=120.0)
-
-    from anthropic import beta_tool
-
-    @beta_tool
-    def list_tables() -> str:
-        """Показать таблицы локальной базы мониторинга, их колонки и число строк."""
-        return list_tables_text(db_path)
-
-    @beta_tool
-    def run_sql(query: str) -> str:
-        """Выполнить один запрос SELECT (SQLite) к базе мониторинга и вернуть строки.
-
-        Args:
-            query: один запрос SELECT или WITH ... SELECT на диалекте SQLite.
-        """
-        log.info("Агент: SQL %s", query[:200])
-        return run_sql_text(db_path, query)
-
-    runner = client.beta.messages.tool_runner(
-        model=MODEL,
-        max_tokens=8000,
-        max_iterations=12,
-        system=SYSTEM,
-        tools=[list_tables, run_sql],
-        output_config={"effort": "low"},
-        betas=["server-side-fallback-2026-07-01"],
-        fallbacks="default",
-        messages=[{"role": "user", "content": question}],
-    )
-    final = runner.until_done()
-    if final.stop_reason == "refusal":
-        return "Не могу ответить на этот вопрос."
-    text = "\n".join(b.text for b in final.content if b.type == "text").strip()
-    if not text:
-        return "Не получилось сформулировать ответ, попробуйте переформулировать вопрос."
-    return text[:TELEGRAM_SAFE]
+    llm.require()
+    messages: list[dict] = [{"role": "system", "content": SYSTEM}, {"role": "user", "content": question}]
+    own = client is None
+    client = client or httpx.Client(timeout=TIMEOUT)
+    try:
+        for _ in range(MAX_STEPS):
+            msg = _chat(client, llm, messages)
+            calls = msg.get("tool_calls") or []
+            if not calls:
+                text = _THINK.sub("", msg.get("content") or "").strip()
+                if not text:
+                    return "Не получилось сформулировать ответ, попробуйте переформулировать вопрос."
+                return text[:TELEGRAM_SAFE]
+            messages.append({"role": "assistant", "content": msg.get("content") or "", "tool_calls": calls})
+            for call in calls:
+                fn = call.get("function") or {}
+                if on_step:
+                    on_step(fn.get("name", ""))
+                result = _run_tool(fn.get("name", ""), fn.get("arguments"), db_path)
+                messages.append({"role": "tool", "tool_call_id": call.get("id", ""), "name": fn.get("name", ""),
+                                 "content": result})
+        return "Вопрос оказался слишком сложным для быстрого ответа, попробуйте уточнить."
+    finally:
+        if own:
+            client.close()

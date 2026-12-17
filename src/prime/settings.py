@@ -43,7 +43,10 @@ class Secrets:
     # Чаты для сводок из TELEGRAM_CHAT_IDS (через запятую). Секретом не являются,
     # но в .env их удобно дописывать прямо на сервере, не трогая config.toml.
     telegram_chat_ids: tuple[str, ...] = ()
-    anthropic_api_key: str | None = field(repr=False, default=None)
+    # Локальная модель для агента в боте (OpenAI-совместимый API: Ollama, llama.cpp, LM Studio)
+    llm_base_url: str | None = None
+    llm_model: str | None = None
+    llm_api_key: str | None = field(repr=False, default=None)
 
     def require_dsn(self) -> str:
         if not self.prime_dsn:
@@ -127,7 +130,9 @@ def load_secrets() -> Secrets:
         telegram_token=os.environ.get("TELEGRAM_BOT_TOKEN") or None,
         clickhouse=_load_clickhouse(),
         telegram_chat_ids=parse_chat_ids(os.environ.get("TELEGRAM_CHAT_IDS")),
-        anthropic_api_key=os.environ.get("ANTHROPIC_API_KEY") or None,
+        llm_base_url=os.environ.get("LLM_BASE_URL") or None,
+        llm_model=os.environ.get("LLM_MODEL") or None,
+        llm_api_key=os.environ.get("LLM_API_KEY") or None,
     )
 
 
