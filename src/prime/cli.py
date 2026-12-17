@@ -76,7 +76,9 @@ def _engine(secrets: Secrets) -> Any:
         from sqlalchemy import create_engine
 
         return create_engine(secrets.prime_dsn, pool_pre_ping=True)
-    return get_engine(secrets.prime_dsn)
+    from prime.db import get_sources
+
+    return get_sources(secrets.prime_dsn, secrets.clickhouse)
 
 
 def cmd_report(args: argparse.Namespace, cfg: Config, secrets: Secrets) -> int:
