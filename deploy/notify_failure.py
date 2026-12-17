@@ -8,7 +8,8 @@
 из таблицы runs. Пароли и токены вырезаются теми же правилами, что в журнале.
 
 Куда отправляется: токен TELEGRAM_BOT_TOKEN из .env, чат TELEGRAM_ALERT_CHAT_ID
-из .env (если задан, например личный чат), иначе [telegram] chat_id из config.toml.
+из .env (если задан, например личный чат), иначе все чаты сводки:
+TELEGRAM_CHAT_IDS из .env и [telegram] chat_id из config.toml.
 """
 
 from __future__ import annotations
@@ -16,6 +17,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import platform
 import re
 import sqlite3
 import sys
@@ -108,7 +110,7 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--code", type=int, required=True, help="код выхода prime")
     parser.add_argument("--since", required=True, help="время начала запуска, UTC, ISO")
-    parser.add_argument("--host", default=os.uname().nodename)
+    parser.add_argument("--host", default=platform.node())
     parser.add_argument("--dry-run", action="store_true", help="напечатать сообщение, не отправлять")
     args = parser.parse_args(argv)
 
@@ -124,17 +126,44 @@ def main(argv: list[str] | None = None) -> int:
         return 0
 
     token = env.get("TELEGRAM_BOT_TOKEN") or os.environ.get("TELEGRAM_BOT_TOKEN", "")
-    chat_id = env.get("TELEGRAM_ALERT_CHAT_ID") or str(cfg.get("telegram", {}).get("chat_id", ""))
-    if not token or not chat_id:
+    chats = alert_chats(env, cfg)
+    if not token or not chats:
         print("notify_failure: нет TELEGRAM_BOT_TOKEN или chat_id, сообщение не отправлено", file=sys.stderr)
         return 1
-    try:
-        send(token, chat_id, text)
-    except Exception as exc:  # noqa: BLE001 — любая ошибка сети не должна ронять скрипт с трейсбеком
-        print(f"notify_failure: не отправлено: {type(exc).__name__}: {mask(str(exc))}", file=sys.stderr)
+    failed = 0
+    for chat_id in chats:
+        try:
+            send(token, chat_id, text)
+        except Exception as exc:  # noqa: BLE001 — любая ошибка сети не должна ронять скрипт с трейсбеком
+            print(f"notify_failure: чат {chat_id} не получил: {type(exc).__name__}: {mask(str(exc))}", file=sys.stderr)
+            failed += 1
+    if failed == len(chats):
         return 1
-    print("notify_failure: сообщение о сбое отправлено")
+    print(f"notify_failure: сообщение о сбое отправлено в {len(chats) - failed} из {len(chats)} чатов")
     return 0
+
+
+def _split(value) -> list[str]:
+    items = value if isinstance(value, (list, tuple)) else str(value or "").split(",")
+    out: list[str] = []
+    for item in items:
+        text = str(item).strip()
+        if text and text not in out:
+            out.append(text)
+    return out
+
+
+def alert_chats(env: dict, cfg: dict) -> list[str]:
+    """Куда писать о сбое: TELEGRAM_ALERT_CHAT_ID (можно списком через запятую),
+    иначе все чаты сводки: TELEGRAM_CHAT_IDS из .env и [telegram] chat_id из config.toml."""
+    alert = _split(env.get("TELEGRAM_ALERT_CHAT_ID") or os.environ.get("TELEGRAM_ALERT_CHAT_ID"))
+    if alert:
+        return alert
+    chats = _split(env.get("TELEGRAM_CHAT_IDS") or os.environ.get("TELEGRAM_CHAT_IDS"))
+    for c in _split(cfg.get("telegram", {}).get("chat_id")):
+        if c not in chats:
+            chats.append(c)
+    return chats
 
 
 if __name__ == "__main__":

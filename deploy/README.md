@@ -11,6 +11,7 @@
 | `show_runs.py` | журнал автоматических запусков за 7 и более дней, для защиты |
 | `macos/install.sh` | расписание на macOS через launchd |
 | `linux/install_cron.sh` | расписание на Linux через cron |
+| `linux/install_bot_service.sh` | `prime bot` службой systemd: работает постоянно, сам поднимается после перезагрузки и сбоя |
 | `windows/register-vm-autostart.ps1` | автозапуск виртуальной машины при включении Windows и отключение сна |
 
 ## Как это работает
@@ -190,7 +191,7 @@ uv sync
 ```bash
 cp .env.example .env
 chmod 600 .env
-nano .env        # PRIME_DSN из бота курса, TELEGRAM_BOT_TOKEN, по желанию TELEGRAM_ALERT_CHAT_ID
+nano .env        # PRIME_DSN и CH_* из бота курса, TELEGRAM_BOT_TOKEN, TELEGRAM_CHAT_IDS, ANTHROPIC_API_KEY
 ls -l .env       # должно быть -rw------- prime prime
 ```
 
@@ -249,6 +250,30 @@ sudo reboot
 После перезагрузки cron стартует сам (служба включена в Ubuntu по умолчанию).
 На следующее утро в `logs/cron.log` должна появиться новая пара `START` / `OK`.
 
+### 2.5а. Ubuntu: бот работает постоянно
+
+`prime report --next` запускается раз в сутки и завершается, а бот
+(`prime bot`: приветствие с chat_id в новых чатах, ответы агента на
+упоминания) должен слушать Telegram всё время. Его ставим службой systemd,
+от администратора (`matvey`), один раз:
+
+```bash
+sudo /home/prime/prime-monitor/deploy/linux/install_bot_service.sh /home/prime/prime-monitor prime
+systemctl status prime-bot       # active (running)
+journalctl -u prime-bot -f       # «Бот @... слушает Telegram»
+```
+
+Порядок подключения чата:
+
+1. В @BotFather: `/setprivacy` → бот → `Disable` (иначе в группах до бота
+   не доходят простые упоминания).
+2. Добавьте бота в чат. Он пришлёт chat_id и строку для `.env`.
+3. Допишите chat_id в `TELEGRAM_CHAT_IDS` (через запятую). Перезапуск не нужен:
+   бот и `prime report` перечитывают список сами.
+4. Проверка: `@имя_бота какие инциденты сейчас открыты?`
+
+После `git pull` бота нужно перезапустить: `sudo systemctl restart prime-bot`.
+
 ### 2.6. Windows: машина стартует сама, компьютер не засыпает
 
 PowerShell **от имени администратора**, в папке с репозиторием на Windows
@@ -292,6 +317,7 @@ cd ~/prime-monitor
 git pull
 uv sync
 uv run prime report --date 2026-06-10 --out stdout --no-send   # быстрая проверка
+sudo systemctl restart prime-bot   # от matvey: бот подхватит новую версию
 ```
 
 `.env`, `data/prime.db` и `logs/` в Git не входят, `git pull` их не трогает:
