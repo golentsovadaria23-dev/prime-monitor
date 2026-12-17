@@ -93,7 +93,25 @@ uv run prime report --date 2026-08-24                    # отчёт за да�
 uv run prime report --next                               # следующий необработанный день (для расписания)
 uv run prime report --start 2026-03-01 --end 2026-03-31 --no-send   # пересчёт периода
 uv run prime report --date 2026-08-24 --out stdout       # без Telegram
+uv run prime bot                                         # бот: приветствие в чатах и ответы агента
 ```
+
+### Telegram-бот
+
+* Сводка уходит в каждый чат из `TELEGRAM_CHAT_IDS` в `.env` (через запятую)
+  и `[telegram] chat_id` в `config.toml` (строка или массив). Если один чат
+  недоступен, остальные всё равно получают сводку, а при повторном запуске
+  досылается только недошедшее.
+* `prime bot` работает постоянно. Когда бота добавляют в чат, он рассказывает
+  о себе и присылает chat_id этого чата с инструкцией. Команда `/chatid`
+  делает то же в любой момент.
+* Вопрос агенту: `@имя_бота какая выручка была 24.08?`, ответ на сообщение
+  бота или `/ask вопрос`. Агент (Claude, `ANTHROPIC_API_KEY` в `.env`) читает
+  только локальную `data/prime.db` и только на чтение, и отвечает лишь в
+  подключённых чатах.
+* Чтобы в группе работали простые упоминания, отключите privacy mode:
+  в @BotFather `/setprivacy` → бот → `Disable`, затем удалите бота из группы
+  и добавьте снова. Без этого работают `/ask@имя_бота` и ответы на сообщения бота.
 
 ### Планируемая структура
 
@@ -120,8 +138,11 @@ src/prime/
 │   └── incidents.py     # открытие и закрытие инцидентов, одно событие = одно сообщение
 ├── report.py            # текст сводки и каскадная диаграмма
 ├── notify/
-│   ├── telegram.py      # sendMessage, sendPhoto
+│   ├── telegram.py      # sendMessage, sendPhoto, сводка в несколько чатов
 │   └── hooks.py         # on_alert(incident): Telegram и агент-расследователь
+├── bot/
+│   ├── listener.py      # prime bot: приветствие с chat_id, упоминания, long polling
+│   └── agent.py         # агент для быстрых вопросов: Claude + SELECT к data/prime.db
 ├── dashboard/app.py     # Streamlit, читает только data/prime.db
 └── investigator/        # агент-расследователь (отдельный процесс)
 tests/                   # тесты кода (pytest)

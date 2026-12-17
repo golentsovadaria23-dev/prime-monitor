@@ -37,7 +37,7 @@
 | Правила | `prime.alerts.rules.evaluate` | `(result, *, history, params)` | `list[Anomaly]` |
 | Инциденты | `prime.alerts.incidents.update_incidents` | `(open_incidents, anomalies, report_date, *, params, day_trusted)` | `IncidentUpdate` |
 | Сводка | `prime.report.build_report` | `(result, *, params)` | `Report` |
-| Telegram | `prime.notify.telegram.send_report` | `(report, *, token, chat_id)` | `None` |
+| Telegram | `prime.notify.telegram.send_report` | `(report, *, token, chat_id)`, chat_id: строка или список | `None` |
 | Хук алёрта | `prime.notify.hooks.on_alert` | `(incident, result)` | `None` |
 
 Пояснения:

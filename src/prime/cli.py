@@ -4,6 +4,7 @@
     prime report --next                               следующий необработанный день
     prime report --start 2026-03-01 --end 2026-03-31 --no-send   пересчёт периода
     prime report --date 2026-08-24 --out stdout       без Telegram
+    prime bot                                         слушать Telegram (работает постоянно)
 
 Это единственное место, где читается config.toml: отсюда параметры
 расходятся по функциям аргументами.
@@ -16,6 +17,7 @@ from __future__ import annotations
 
 import argparse
 import logging
+import os
 import sys
 from datetime import date, timedelta
 from pathlib import Path
@@ -23,7 +25,15 @@ from typing import Any
 
 from prime import pipeline, storage
 from prime.log import mask_secrets, setup_logging
-from prime.settings import DEFAULT_CONFIG, OUT_CHOICES, Config, Secrets, load_config, load_secrets
+from prime.settings import (
+    DEFAULT_CONFIG,
+    OUT_CHOICES,
+    Config,
+    Secrets,
+    load_config,
+    load_secrets,
+    merge_chat_ids,
+)
 
 log = logging.getLogger("prime.cli")
 
@@ -48,6 +58,9 @@ def build_parser() -> argparse.ArgumentParser:
     rep.add_argument("--end", type=_date, help="конец периода включительно")
     rep.add_argument("--no-send", action="store_true", help="посчитать и сохранить, ничего не отправлять")
     rep.add_argument("--out", choices=OUT_CHOICES, help="куда отправить сводку (по умолчанию из config.toml)")
+
+    bot = sub.add_parser("bot", help="слушать Telegram: приветствие в новых чатах и ответы агента на упоминания")
+    bot.add_argument("--once", action="store_true", help="один опрос Telegram и выход (для проверки)")
     return parser
 
 
@@ -87,7 +100,7 @@ def cmd_report(args: argparse.Namespace, cfg: Config, secrets: Secrets) -> int:
         send=not args.no_send,
         out_dir=cfg.out_dir,
         telegram_token=secrets.telegram_token,
-        telegram_chat_id=cfg.telegram_chat_id,
+        telegram_chat_ids=merge_chat_ids(secrets.telegram_chat_ids, cfg.telegram_chat_ids),
         schema=cfg.schema,
         params=cfg.stages,
     )
@@ -112,6 +125,45 @@ def cmd_report(args: argparse.Namespace, cfg: Config, secrets: Secrets) -> int:
         store.close()
 
 
+def _allowed_chats(config_path: Path) -> set[str]:
+    """Подключённые чаты: TELEGRAM_CHAT_IDS из .env и [telegram] chat_id из config.toml.
+    Читается заново на каждом сообщении, чтобы новый чат заработал без перезапуска бота."""
+    from dotenv import dotenv_values, find_dotenv
+
+    from prime.settings import parse_chat_ids
+
+    env_file = find_dotenv(usecwd=True)
+    env = dotenv_values(env_file) if env_file else {}
+    from_env = parse_chat_ids(env.get("TELEGRAM_CHAT_IDS") or os.environ.get("TELEGRAM_CHAT_IDS"))
+    try:
+        from_cfg = load_config(config_path).telegram_chat_ids
+    except (OSError, ValueError):
+        from_cfg = ()
+    return set(merge_chat_ids(from_env, from_cfg))
+
+
+def cmd_bot(args: argparse.Namespace, cfg: Config, secrets: Secrets) -> int:
+    from functools import partial
+
+    from prime.bot import agent, listener
+
+    token = secrets.require_telegram()
+    if not secrets.anthropic_api_key:
+        log.warning("ANTHROPIC_API_KEY не задан: бот будет здороваться, но агент отвечать не сможет")
+    ask = partial(agent.answer, db_path=cfg.db_path, api_key=secrets.anthropic_api_key)
+    try:
+        listener.run(
+            token=token,
+            allowed_chats=partial(_allowed_chats, args.config),
+            ask=ask,
+            state_path=cfg.db_path.parent / "bot_state.json",
+            once=args.once,
+        )
+    except KeyboardInterrupt:
+        log.info("Бот остановлен")
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
@@ -133,6 +185,8 @@ def main(argv: list[str] | None = None) -> int:
 
     if args.command == "report":
         return cmd_report(args, cfg, secrets)
+    if args.command == "bot":
+        return cmd_bot(args, cfg, secrets)
     parser.error(f"неизвестная команда {args.command}")
     return 2
 

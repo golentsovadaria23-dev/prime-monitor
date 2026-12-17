@@ -1,6 +1,6 @@
 """Отправка в Telegram: sendMessage и sendPhoto через Bot API.
 
-Главная функция этапа: send_report(report, *, token, chat_id).
+Главная функция этапа: send_report(report, *, token, chat_id), chat_id: один чат или список.
 
 * Report.text делится на отдельные сообщения по report.MESSAGE_SEPARATOR:
   сводка, предупреждение о данных и каждый новый алёрт уходят отдельно.
@@ -21,6 +21,7 @@ import hashlib
 import json
 import logging
 import time
+from collections.abc import Sequence
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -179,17 +180,24 @@ def send_report(
     report: Report,
     *,
     token: str,
-    chat_id: str,
+    chat_id: str | Sequence[str],
     journal: Path | str | None = DEFAULT_JOURNAL,
     client: httpx.Client | None = None,
 ) -> int:
-    """Отправить сводку, картинку каскада, предупреждения и алёрты.
+    """Отправить сводку, картинку каскада, предупреждения и алёрты в каждый чат.
 
-    Возвращает число реально отправленных сообщений (пропущенные как
-    уже отправленные не считаются). journal=None отключает защиту от дублей.
+    chat_id: один чат или список. Сбой в одном чате не мешает остальным:
+    все чаты обходятся, а в конце поднимается TelegramError со списком
+    неудачных. При повторном запуске уже доставленное пропускается по журналу,
+    так что досылается только недошедшее.
+
+    Возвращает число реально отправленных сообщений по всем чатам (пропущенные
+    как уже отправленные не считаются). journal=None отключает защиту от дублей.
     """
-    if not token or not chat_id:
-        raise TelegramError("Нужны токен бота (TELEGRAM_BOT_TOKEN в .env) и chat_id (config.toml)")
+    chats = [chat_id] if isinstance(chat_id, str) else list(chat_id)
+    chats = [str(c).strip() for c in chats if str(c).strip()]
+    if not token or not chats:
+        raise TelegramError("Нужны токен бота (TELEGRAM_BOT_TOKEN) и хотя бы один chat_id (TELEGRAM_CHAT_IDS в .env)")
     sent_log = SentJournal(journal)
     messages = split_messages(report.text)
 
@@ -202,19 +210,33 @@ def send_report(
     items += [("text", m) for m in messages[1:]]
 
     sent = 0
+    failed: list[str] = []
     with _client(client) as c:
-        for kind, payload in items:
-            key = SentJournal.key(chat_id, kind, payload)
-            if key in sent_log:
-                log.info("Telegram: %s уже отправлялось, пропускаю", "картинка" if kind == "photo" else "сообщение")
-                continue
-            if kind == "photo":
-                send_photo(token, chat_id, payload, CAPTION, client=c)
-                preview = "[каскад]"
-            else:
-                send_message(token, chat_id, payload, client=c)
-                preview = payload.split("\n", 1)[0]
-            sent_log.add(key, preview)
-            sent += 1
-    log.info("Telegram: отправлено %d, пропущено как дубли %d", sent, len(items) - sent)
+        for chat in chats:
+            try:
+                sent += _send_items(c, token, chat, items, sent_log)
+            except TelegramError as exc:
+                log.error("Telegram: чат %s: %s", chat, exc)
+                failed.append(f"{chat}: {exc}")
+    log.info("Telegram: чатов %d, отправлено сообщений %d", len(chats), sent)
+    if failed:
+        raise TelegramError(f"Сводка не дошла до {len(failed)} из {len(chats)} чатов: " + "; ".join(failed))
+    return sent
+
+
+def _send_items(c: httpx.Client, token: str, chat: str, items, sent_log: SentJournal) -> int:
+    sent = 0
+    for kind, payload in items:
+        key = SentJournal.key(chat, kind, payload)
+        if key in sent_log:
+            log.info("Telegram %s: %s уже отправлялось, пропускаю", chat, "картинка" if kind == "photo" else "сообщение")
+            continue
+        if kind == "photo":
+            send_photo(token, chat, payload, CAPTION, client=c)
+            preview = "[каскад]"
+        else:
+            send_message(token, chat, payload, client=c)
+            preview = payload.split("\n", 1)[0]
+        sent_log.add(key, preview)
+        sent += 1
     return sent

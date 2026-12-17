@@ -55,7 +55,7 @@ class RunOptions:
     send: bool = True  # False: посчитать и сохранить, никуда не отправлять (--no-send)
     out_dir: Path = Path("reports")
     telegram_token: str | None = None
-    telegram_chat_id: str = ""
+    telegram_chat_ids: tuple[str, ...] = ()  # сводка уходит в каждый чат
     schema: str = "prime"
     params: dict[str, dict[str, Any]] | None = None  # разделы этапов из config.toml
 
@@ -132,7 +132,7 @@ def _stub_report(result: DayResult, *, params: dict) -> Report:
     return Report(text="\n".join(lines))
 
 
-def _stub_send_report(report: Report, *, token: str, chat_id: str) -> None:
+def _stub_send_report(report: Report, *, token: str, chat_id) -> None:
     raise RuntimeError("Модуль notify/telegram.py ещё не написан: используйте --out stdout или --out file")
 
 
@@ -256,9 +256,12 @@ def deliver(result: DayResult, options: RunOptions) -> None:
             path.with_suffix(".png").write_bytes(report.chart_png)
         log.info("Сводка записана в %s", path)
     elif options.out == "telegram":
-        if not options.telegram_token or not options.telegram_chat_id:
-            raise RuntimeError("Для --out telegram нужны TELEGRAM_BOT_TOKEN в .env и telegram.chat_id в config.toml")
-        stage("send_report")(report, token=options.telegram_token, chat_id=options.telegram_chat_id)
+        if not options.telegram_token or not options.telegram_chat_ids:
+            raise RuntimeError(
+                "Для --out telegram нужны TELEGRAM_BOT_TOKEN и TELEGRAM_CHAT_IDS в .env "
+                "(или telegram.chat_id в config.toml)"
+            )
+        stage("send_report")(report, token=options.telegram_token, chat_id=list(options.telegram_chat_ids))
     else:
         raise ValueError(f"Неизвестный канал вывода: {options.out}")
 
