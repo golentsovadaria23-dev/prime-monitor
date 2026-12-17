@@ -267,7 +267,7 @@ uv run prime report --date 2026-06-10 --out stdout --no-send
 1. Запустите бота вручную (до службы systemd из 2.6а он ещё не работает):
    ```bash
    cd ~/prime-monitor
-   nohup uv run --frozen prime bot > logs/bot-manual.log 2>&1 &
+   setsid nohup uv run --frozen prime bot >> logs/bot-manual.log 2>&1 < /dev/null &
    tail logs/bot-manual.log          # «Бот @... слушает Telegram»
    ```
 2. В @BotFather: `/setprivacy` → бот → `Disable`. Иначе в группах до бота
@@ -286,7 +286,7 @@ uv run prime report --date 2026-06-10 --out stdout --no-send
    Сводка должна прийти во все чаты из списка.
 6. Остановите ручной запуск, дальше бот работает службой (2.6а):
    ```bash
-   pkill -f "prime bot"
+   pkill -f "[b]in/prime bot"     # скобки: чтобы pkill не нашёл сам себя
    ```
 
 ### 2.5. Стартовая дата: чтобы история не кончилась до защиты

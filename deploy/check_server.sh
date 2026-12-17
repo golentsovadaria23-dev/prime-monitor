@@ -64,7 +64,7 @@ else warn "сервер модели $base недоступен (запущен 
 echo "== Бот"
 if systemctl is-active --quiet prime-bot 2>/dev/null; then ok "служба prime-bot работает"
     [ "$(systemctl is-enabled prime-bot 2>/dev/null)" = "enabled" ] && ok "prime-bot стартует при загрузке" || warn "prime-bot не включена при загрузке"
-elif pgrep -f "prime bot" >/dev/null; then warn "бот запущен вручную, службы нет (2.6а)"
+elif pgrep -f "[b]in/prime bot" >/dev/null; then warn "бот запущен вручную, службы нет (2.6а)"
 else fail "бот не запущен"; fi
 
 echo "== Расписание"
