@@ -212,6 +212,44 @@ def test_run_sql_is_read_only(db):
     assert "1234567" in agent.run_sql_text(db, "select value from metrics_daily")
 
 
-def test_answer_without_key():
-    with pytest.raises(agent.AgentError, match="ANTHROPIC_API_KEY"):
-        agent.answer("выручка?", db_path=None, api_key=None)
+def test_answer_not_configured():
+    with pytest.raises(agent.AgentError, match="LLM_BASE_URL"):
+        agent.answer("выручка?", db_path=None, llm=agent.LLMSettings())
+
+
+class FakeLLM:
+    """OpenAI-совместимый /chat/completions: сначала вызов run_sql, потом ответ."""
+
+    def __init__(self):
+        self.requests = []
+
+    def __call__(self, request: httpx.Request) -> httpx.Response:
+        body = json.loads(request.content)
+        self.requests.append(body)
+        if len(self.requests) == 1:
+            msg = {"role": "assistant", "content": "", "tool_calls": [{
+                "id": "c1", "type": "function",
+                "function": {"name": "run_sql", "arguments": json.dumps({"query": "select value from metrics_daily"})}}]}
+        else:
+            tool = body["messages"][-1]
+            assert tool["role"] == "tool" and "1234567" in tool["content"]
+            msg = {"role": "assistant", "content": "<think>считаю</think>Выручка за 23.08: 1 234 567 ₽"}
+        return httpx.Response(200, json={"choices": [{"message": msg}]})
+
+
+def test_answer_uses_tools(db):
+    fake = FakeLLM()
+    llm = agent.LLMSettings(base_url="http://llm.local/v1", model="qwen3:8b")
+    text = agent.answer("выручка 24.08?", db_path=db, llm=llm,
+                        client=httpx.Client(transport=httpx.MockTransport(fake)))
+    assert text == "Выручка за 23.08: 1 234 567 ₽"
+    assert fake.requests[0]["model"] == "qwen3:8b"
+    assert {t["function"]["name"] for t in fake.requests[0]["tools"]} == {"list_tables", "run_sql"}
+
+
+def test_answer_when_model_down(db):
+    def down(request):
+        raise httpx.ConnectError("refused")
+    llm = agent.LLMSettings(base_url="http://llm.local/v1", model="m")
+    with pytest.raises(agent.AgentError, match="недоступна"):
+        agent.answer("?", db_path=db, llm=llm, client=httpx.Client(transport=httpx.MockTransport(down)))

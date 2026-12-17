@@ -148,9 +148,12 @@ def cmd_bot(args: argparse.Namespace, cfg: Config, secrets: Secrets) -> int:
     from prime.bot import agent, listener
 
     token = secrets.require_telegram()
-    if not secrets.anthropic_api_key:
-        log.warning("ANTHROPIC_API_KEY не задан: бот будет здороваться, но агент отвечать не сможет")
-    ask = partial(agent.answer, db_path=cfg.db_path, api_key=secrets.anthropic_api_key)
+    llm = agent.LLMSettings(base_url=secrets.llm_base_url, model=secrets.llm_model, api_key=secrets.llm_api_key)
+    if not llm.base_url or not llm.model:
+        log.warning("LLM_BASE_URL или LLM_MODEL не заданы: бот будет здороваться, но агент отвечать не сможет")
+    else:
+        log.info("Агент: модель %s на %s", llm.model, llm.base_url)
+    ask = partial(agent.answer, db_path=cfg.db_path, llm=llm)
     try:
         listener.run(
             token=token,

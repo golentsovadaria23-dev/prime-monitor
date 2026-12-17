@@ -6,13 +6,13 @@
 # VirtualBox принадлежат пользователю, от SYSTEM их не видно.
 #
 # Запуск: PowerShell от имени администратора, из папки с этим файлом:
-#   powershell -ExecutionPolicy Bypass -File .\register-vm-autostart.ps1 -VmName prime-server
+#   powershell -ExecutionPolicy Bypass -File .\register-vm-autostart.ps1 -VmName Prime_Monitor_Server
 #
 # Windows один раз спросит пароль вашей учётной записи: он нужен Планировщику,
 # чтобы запускать задачу без входа в систему. Скрипт его не сохраняет и не выводит.
 
 param(
-    [string]$VmName = "prime-server",
+    [string]$VmName = "Prime_Monitor_Server",
     [string]$TaskName = "PRIME VM autostart"
 )
 

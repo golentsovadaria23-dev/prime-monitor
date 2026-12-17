@@ -133,56 +133,79 @@ Python-процесс не висит постоянно: запуск отра�
 1. Скачайте VirtualBox для Windows с https://www.virtualbox.org/wiki/Downloads
    и установите. Если установщик попросит Microsoft Visual C++ Redistributable,
    поставьте его по ссылке из сообщения.
-2. Скачайте образ **Ubuntu Server 26.04 LTS** (`.iso`) с https://ubuntu.com/download/server.
+2. Скачайте образ **Ubuntu Server LTS** (`.iso`) с https://ubuntu.com/download/server
+   (у нас стоит 26.04.1 LTS).
 3. VirtualBox → «Создать»:
-   * имя `prime-server` (это имя использует скрипт автозапуска);
+   * имя `Prime_Monitor_Server` (его же передаём скрипту автозапуска в 2.7);
    * образ: скачанный `.iso`, галочку «Пропустить автоматическую установку» **поставить**;
    * память 2048 МБ, 2 процессора, диск 20 ГБ.
 4. Настройки машины → «Сеть» → Адаптер 1: «NAT» → «Дополнительно» →
    «Проброс портов» → добавить правило: протокол TCP, порт хоста `2222`,
-   порт гостя `22`. Так к серверу можно зайти по SSH с ноутбука.
+   порт гостя `22`. Так к серверу можно зайти по SSH.
 5. Запустите машину и установите Ubuntu:
    * язык English (так проще читать ошибки);
    * сеть и прокси оставить как есть;
    * диск: «Use an entire disk»;
-   * имя пользователя: ваше, например `matvey` (администратор, через него ставим систему);
+   * пользователь `prime_admin`: от него и работает проект (cron, бот, `.env`);
    * **Install OpenSSH server: отметить**;
    * дополнительные snap-пакеты не нужны.
-   После установки: «Reboot Now», когда попросит, нажмите Enter.
+   В конце установщик попросит вынуть установочный диск: нажмите Enter
+   (VirtualBox отключает `.iso` сам). Если после перезагрузки снова открылся
+   установщик: выключите машину, «Настроить» → «Носители», удалите диск с `.iso`.
 
-### 2.2. Ubuntu: система
+### 2.2. Вход по SSH-ключу с Windows
 
-Дальше удобнее работать с ноутбука по SSH. Узнайте адрес Windows-компьютера
-в домашней сети (`ipconfig` в Windows, строка IPv4, например `192.168.1.50`):
+Работаем с того же Windows-компьютера через проброшенный порт. Вход по ключу,
+без пароля: так команды можно запускать из скриптов, а пароль никуда не пишется.
 
-```bash
-ssh -p 2222 matvey@192.168.1.50
+Ключ лежит в `C:\keys`, а не в `%USERPROFILE%\.ssh`: в имени пользователя
+Windows кириллица, и OpenSSH с таким путём работает ненадёжно.
+
+PowerShell на Windows:
+
+```powershell
+# один раз: ключ без пароля для сервера
+ssh-keygen -t ed25519 -N '""' -C prime-server-admin -f C:\keys\prime_server
+
+# положить открытый ключ на сервер; спросит yes и пароль prime_admin
+Get-Content C:\keys\prime_server.pub | ssh -o UserKnownHostsFile=C:\keys\known_hosts -p 2222 prime_admin@127.0.0.1 "mkdir -p ~/.ssh && chmod 700 ~/.ssh && cat >> ~/.ssh/authorized_keys && chmod 600 ~/.ssh/authorized_keys"
+
+# дальше вход без пароля
+ssh -i C:\keys\prime_server -o IdentitiesOnly=yes -o UserKnownHostsFile=C:\keys\known_hosts -p 2222 prime_admin@127.0.0.1
 ```
 
-Если Windows спросит про брандмауэр для VirtualBox, разрешите доступ в частной сети.
+С другого компьютера в домашней сети вместо `127.0.0.1` укажите IPv4-адрес
+Windows-компьютера (`ipconfig`). Если Windows спросит про брандмауэр для
+VirtualBox, разрешите доступ в частной сети.
 
-На сервере:
+### 2.3. Ubuntu: система
 
-```bash
-sudo apt update && sudo apt -y upgrade
-sudo apt -y install git curl sqlite3
-sudo timedatectl set-timezone Europe/Moscow       # время в crontab будет московским
-sudo systemctl mask sleep.target suspend.target hibernate.target hybrid-sleep.target
-sudo adduser --disabled-password --gecos "" prime  # отдельный пользователь системы, не root
+Команды с `sudo` спрашивают пароль `prime_admin`, поэтому их запускаем с `-t`
+(одна команда, пароль один раз):
+
+```powershell
+ssh -t -i C:\keys\prime_server -p 2222 prime_admin@127.0.0.1 "sudo apt update && sudo apt -y upgrade && sudo apt -y install sqlite3 && sudo timedatectl set-timezone Europe/Moscow && sudo systemctl mask sleep.target suspend.target hibernate.target hybrid-sleep.target && sudo lvextend -r -l +100%FREE /dev/ubuntu-vg/ubuntu-lv && df -h /"
 ```
 
-Автоматические обновления безопасности в Ubuntu уже включены, перезагрузки
-после них переживёт cron (см. проверку в 2.5).
+* `Europe/Moscow`: время в crontab будет московским;
+* `mask sleep...`: виртуальная машина не засыпает;
+* `lvextend`: установщик Ubuntu отдаёт системе только половину диска
+  (10 из 20 ГБ), команда расширяет её на весь диск.
 
-### 2.3. Ubuntu: проект от пользователя `prime`
+`git`, `curl` и `tmux` в Ubuntu Server уже есть. Автоматические обновления
+безопасности включены, перезагрузки после них переживут cron и бот (см. 2.6).
+
+### 2.4. Ubuntu: проект
+
+От `prime_admin`, без sudo:
 
 ```bash
-sudo -iu prime
 curl -LsSf https://astral.sh/uv/install.sh | sh
 source ~/.local/bin/env
 git clone https://github.com/golentsovadaria23-dev/prime-monitor.git
 cd prime-monitor
-uv sync
+uv sync --frozen
+uv run prime --help          # проверка, что всё встало
 ```
 
 Секреты. `.env` создаётся прямо на сервере и закрывается от других
@@ -191,9 +214,22 @@ uv sync
 ```bash
 cp .env.example .env
 chmod 600 .env
-nano .env        # PRIME_DSN и CH_* из бота курса, TELEGRAM_BOT_TOKEN, TELEGRAM_CHAT_IDS, ANTHROPIC_API_KEY
-ls -l .env       # должно быть -rw------- prime prime
+ls -l .env       # должно быть -rw------- prime_admin prime_admin
 ```
+
+Значения вписывает владелец ключей сам, с Windows:
+
+```powershell
+ssh -t -i C:\keys\prime_server -p 2222 prime_admin@127.0.0.1 "nano ~/prime-monitor/.env"
+```
+
+* `PRIME_DSN` и блок `CH_*`: из ответа бота курса на `/db`;
+* `TELEGRAM_BOT_TOKEN`: от @BotFather;
+* `LLM_BASE_URL` и `LLM_MODEL`: локальная модель для агента в боте (2.6б);
+* `TELEGRAM_CHAT_IDS`: можно оставить пустым, бот пришлёт chat_id, когда его
+  добавят в чат (2.6а).
+
+Сохранить в nano: Ctrl+O, Enter; выйти: Ctrl+X.
 
 Ручная проверка до расписания, с выводом в консоль:
 
@@ -204,7 +240,7 @@ uv run prime report --date 2026-06-10 --out stdout --no-send
 Если подключение не прошло, исправьте `.env` и повторите. Расписание ставим
 только после успешного ручного запуска.
 
-### 2.4. Стартовая дата: чтобы история не кончилась до защиты
+### 2.5. Стартовая дата: чтобы история не кончилась до защиты
 
 Сервер обрабатывает один день в сутки, а последняя дата отчёта 31.08.2026.
 Если просто начать с `start` из `config.toml` (01.02.2026), история не кончится,
@@ -228,7 +264,7 @@ uv run prime report --date 2026-06-10 --out stdout --no-send
 Если сервер в какие-то сутки не работал, он отстанет на день, но не перескочит:
 утром 26 декабря будет отчёт за дату чуть раньше 24.08.
 
-### 2.5. Ubuntu: расписание и проверка перезагрузки
+### 2.6. Ubuntu: расписание и проверка перезагрузки
 
 ```bash
 cd ~/prime-monitor
@@ -243,22 +279,21 @@ crontab -l                              # строка с меткой # prime-m
 Перезагрузка без ручных действий:
 
 ```bash
-exit                 # из пользователя prime обратно в matvey
-sudo reboot
+sudo reboot          # спросит пароль prime_admin
 ```
 
 После перезагрузки cron стартует сам (служба включена в Ubuntu по умолчанию).
 На следующее утро в `logs/cron.log` должна появиться новая пара `START` / `OK`.
 
-### 2.5а. Ubuntu: бот работает постоянно
+### 2.6а. Ubuntu: бот работает постоянно
 
 `prime report --next` запускается раз в сутки и завершается, а бот
 (`prime bot`: приветствие с chat_id в новых чатах, ответы агента на
 упоминания) должен слушать Telegram всё время. Его ставим службой systemd,
-от администратора (`matvey`), один раз:
+один раз, через `ssh -t` (sudo спросит пароль):
 
 ```bash
-sudo /home/prime/prime-monitor/deploy/linux/install_bot_service.sh /home/prime/prime-monitor prime
+sudo ~/prime-monitor/deploy/linux/install_bot_service.sh /home/prime_admin/prime-monitor prime_admin
 systemctl status prime-bot       # active (running)
 journalctl -u prime-bot -f       # «Бот @... слушает Telegram»
 ```
@@ -274,20 +309,67 @@ journalctl -u prime-bot -f       # «Бот @... слушает Telegram»
 
 После `git pull` бота нужно перезапустить: `sudo systemctl restart prime-bot`.
 
-### 2.6. Windows: машина стартует сама, компьютер не засыпает
+### 2.6б. Windows: локальная модель для агента
+
+Агент в боте работает на локальной модели, данные никуда наружу не уходят.
+Модель запускаем на Windows-хосте: у виртуальной машины всего 2 ГБ памяти.
+Бот обращается к ней через OpenAI-совместимый API, поэтому подойдёт Ollama,
+llama.cpp (`llama-server`) или LM Studio. Ниже вариант с Ollama.
+
+1. Поставьте Ollama для Windows: https://ollama.com/download
+2. Скачайте модель с поддержкой вызова инструментов (tool calling), PowerShell:
+   ```powershell
+   ollama pull qwen3:8b
+   ollama run qwen3:8b "Привет"     # проверка, что модель отвечает
+   ```
+3. В `.env` на сервере:
+   ```text
+   LLM_BASE_URL=http://10.0.2.2:11434/v1
+   LLM_MODEL=qwen3:8b
+   ```
+   `10.0.2.2` это адрес Windows-хоста изнутри ВМ с сетью NAT. VirtualBox
+   переводит его в `127.0.0.1` хоста, поэтому Ollama не нужно открывать в сеть
+   и трогать брандмауэр.
+4. Проверка из ВМ:
+   ```bash
+   curl -s http://10.0.2.2:11434/v1/models
+   ```
+
+**Какую модель можно взять.** Любую, Ollama и `qwen3:8b` здесь только пример.
+Модель меняется строкой `LLM_MODEL`, сервер строкой `LLM_BASE_URL`, код
+трогать не нужно. Два условия:
+
+* сервер отдаёт OpenAI-совместимый API (`POST {LLM_BASE_URL}/chat/completions`):
+  Ollama, llama.cpp (`llama-server`), LM Studio, vLLM и другие. Он может
+  работать где угодно, откуда до него достаёт ВМ: на этом Windows-компьютере,
+  на другом компьютере в домашней сети или на VPS. Если сервер требует ключ,
+  впишите его в `LLM_API_KEY`;
+* модель умеет вызывать инструменты (tool calling): цифры агент получает
+  только SQL-запросами к базе. В Ollama такие модели помечены тегом `tools`
+  (например, qwen3, llama3.1, mistral). Модель без этого ответит, но цифры
+  достать не сможет.
+
+Модели до 7-8B параметров хуже пишут SQL: на быстрые вопросы их хватает,
+на сложных они могут ошибаться.
+
+Приложение Ollama стартует при входе в Windows. Если компьютер перезагрузился
+и в систему никто не вошёл, модель не работает: бот при этом отвечает, что
+агент недоступен, а сводки идут как обычно.
+
+### 2.7. Windows: машина стартует сама, компьютер не засыпает
 
 PowerShell **от имени администратора**, в папке с репозиторием на Windows
 (или скачайте один файл `deploy/windows/register-vm-autostart.ps1`):
 
 ```powershell
-powershell -ExecutionPolicy Bypass -File .\deploy\windows\register-vm-autostart.ps1 -VmName prime-server
+powershell -ExecutionPolicy Bypass -File .\deploy\windows\register-vm-autostart.ps1 -VmName Prime_Monitor_Server
 ```
 
 Скрипт:
 
 * создаёт задачу Планировщика «PRIME VM autostart»: при включении Windows,
   ещё до входа в систему, через минуту выполняется
-  `VBoxManage startvm prime-server --type headless`;
+  `VBoxManage startvm Prime_Monitor_Server --type headless`;
 * отключает сон и гибернацию от сети (`powercfg`), иначе машина замрёт вместе с компьютером.
 
 Windows спросит пароль вашей учётной записи: он нужен Планировщику, чтобы
@@ -295,7 +377,7 @@ Windows спросит пароль вашей учётной записи: он
 от учётной записи (Microsoft или локальной).
 
 Проверка: перезагрузите Windows, **не входите в систему**, подождите 3 минуты
-и зайдите с ноутбука `ssh -p 2222 matvey@192.168.1.50`. Если пускает, всё работает.
+и зайдите с другого компьютера в сети `ssh -p 2222 prime_admin@<IPv4 Windows>`. Если пускает, всё работает.
 Если нет: войдите в Windows, «Планировщик заданий» → «PRIME VM autostart» →
 вкладка «Журнал», и `"C:\Program Files\Oracle\VirtualBox\VBoxManage.exe" list runningvms`.
 
@@ -305,19 +387,19 @@ Windows спросит пароль вашей учётной записи: он
   на время, когда идёт запуск (06:00-07:00), чтобы обновление не перезагружало
   компьютер прямо в этот момент. Перезагрузки в другое время безопасны.
 * Перед выключением Windows лучше аккуратно погасить машину:
-  `VBoxManage controlvm prime-server acpipowerbutton`. Если Windows выключится
+  `VBoxManage controlvm Prime_Monitor_Server acpipowerbutton`. Если Windows выключится
   сама, данные не пострадают: SQLite пишет день одной транзакцией.
 
-### 2.7. Обновление до новой версии
+### 2.8. Обновление до новой версии
 
-На сервере, от пользователя `prime`:
+На сервере, от `prime_admin`:
 
 ```bash
 cd ~/prime-monitor
 git pull
 uv sync
 uv run prime report --date 2026-06-10 --out stdout --no-send   # быстрая проверка
-sudo systemctl restart prime-bot   # от matvey: бот подхватит новую версию
+sudo systemctl restart prime-bot   # бот подхватит новую версию
 ```
 
 `.env`, `data/prime.db` и `logs/` в Git не входят, `git pull` их не трогает:
@@ -331,11 +413,10 @@ sudo systemctl restart prime-bot   # от matvey: бот подхватит но
 uv run prime report --start 2026-02-01 --end <последний обработанный день> --no-send
 ```
 
-### 2.8. Что показать на защите
+### 2.9. Что показать на защите
 
 ```bash
-ssh -p 2222 matvey@192.168.1.50
-sudo -iu prime
+ssh -i C:\keys\prime_server -p 2222 prime_admin@127.0.0.1
 cd ~/prime-monitor
 crontab -l                                # расписание
 cat deploy/run.sh                         # как устроен запуск

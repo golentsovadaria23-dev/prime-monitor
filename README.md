@@ -106,7 +106,7 @@ uv run prime bot                                         # бот: привет�
   о себе и присылает chat_id этого чата с инструкцией. Команда `/chatid`
   делает то же в любой момент.
 * Вопрос агенту: `@имя_бота какая выручка была 24.08?`, ответ на сообщение
-  бота или `/ask вопрос`. Агент (Claude, `ANTHROPIC_API_KEY` в `.env`) читает
+  бота или `/ask вопрос`. Агент (локальная модель через OpenAI-совместимый API, `LLM_BASE_URL` и `LLM_MODEL` в `.env`) читает
   только локальную `data/prime.db` и только на чтение, и отвечает лишь в
   подключённых чатах.
 * Чтобы в группе работали простые упоминания, отключите privacy mode:
@@ -142,7 +142,7 @@ src/prime/
 │   └── hooks.py         # on_alert(incident): Telegram и агент-расследователь
 ├── bot/
 │   ├── listener.py      # prime bot: приветствие с chat_id, упоминания, long polling
-│   └── agent.py         # агент для быстрых вопросов: Claude + SELECT к data/prime.db
+│   └── agent.py         # агент для быстрых вопросов: локальная модель + SELECT к data/prime.db
 ├── dashboard/app.py     # Streamlit, читает только data/prime.db
 └── investigator/        # агент-расследователь (отдельный процесс)
 tests/                   # тесты кода (pytest)
