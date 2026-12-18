@@ -13,7 +13,7 @@
 | `macos/install.sh` | расписание на macOS через launchd |
 | `linux/deploy.sh` | развернуть или обновить сервер одной командой: код, cron, службы бота и дашборда, проверка |
 | `linux/install_cron.sh` | расписание на Linux через cron |
-| `linux/install_caddy.sh` | дашборд в интернете: Caddy с автоматическим HTTPS на `prime.<домен>` |
+| `linux/install_caddy.sh` | служба caddy перед дашбордом: HTTPS на `prime.<домен>`, без домена http в домашней сети |
 | `linux/install_services.sh` | службы systemd: бот (`prime bot`) и дашборд (Streamlit); стартуют при загрузке ВМ и поднимаются после сбоя |
 | `windows/register-vm-autostart.ps1` | автозапуск виртуальной машины при включении Windows и отключение сна |
 
@@ -465,7 +465,9 @@ systemctl status prime-dashboard
 1. Пароль в `.env`: `PRIME_DASHBOARD_PASSWORD=...`. Без него страницу увидит
    любой, кто знает адрес. После смены пароля: `sudo systemctl restart prime-dashboard`.
 2. Открыть:
-   * из интернета и из дома: `https://prime.<домен>` через Caddy (2.6г);
+   * из интернета: `https://prime.<домен>` через Caddy (2.6г);
+   * из дома без домена: `http://<IPv4 Windows>` через Caddy, нужен проброс
+     порта 80 в VirtualBox (2.6г, шаг 4);
    * без домена, с Windows-компьютера, через SSH-туннель:
      ```powershell
      ssh -N -L 8501:127.0.0.1:8501 -i C:\keys\prime_server -p 2222 prime_admin@127.0.0.1
@@ -518,8 +520,16 @@ Streamlit на `127.0.0.1:8501`. Caddy сам получает и продлев
    PRIME_ACME_EMAIL=<почта>             # необязательно: письма Let's Encrypt
    ```
 
-**Установка:** `deploy.sh` (2.6) сам поставит Caddy, если задан
-`PRIME_DOMAIN`. Отдельно:
+**Установка:** Caddy ставит `deploy.sh` (2.6) всегда, службой `caddy`
+(стартует при загрузке ВМ, поднимается после сбоя). Что он отдаёт, зависит от `.env`:
+
+| `.env` | Что делает Caddy |
+|---|---|
+| `PRIME_DOMAIN` и пароль заданы | `https://prime.<домен>` с сертификатом Let's Encrypt |
+| домена нет, пароль задан | `http://<IPv4 Windows>` в домашней сети (порт 80), без HTTPS |
+| пароля нет | заглушка 503: дашборд наружу закрыт |
+
+Отдельно, без остального `deploy.sh`:
 
 ```bash
 sudo ~/prime-monitor/deploy/linux/install_caddy.sh /home/prime_admin/prime-monitor
@@ -527,13 +537,20 @@ sudo ~/prime-monitor/deploy/linux/install_caddy.sh /home/prime_admin/prime-monit
 
 Скрипт ставит Caddy из репозитория Ubuntu, пишет `/etc/caddy/Caddyfile`
 (прокси на `127.0.0.1:8501`, HSTS, журнал доступа
-`/var/log/caddy/prime-access.log`) и включает службу `caddy`, которая тоже
-стартует при загрузке ВМ.
+`/var/log/caddy/prime-access.log`), включает службу и печатает режим.
+
+**Работает ли Caddy, одной командой:**
+
+```powershell
+ssh -i C:\keys\prime_server -p 2222 prime_admin@127.0.0.1 "systemctl status caddy --no-pager; ~/prime-monitor/deploy/check_server.sh --quick | grep -A9 Caddy"
+```
+
+Блок «Caddy» в проверке: установлен, служба работает, включена при загрузке,
+режим, а с доменом ещё DNS, срок сертификата и ответ по HTTPS.
 
 **Проверка:**
 
-* `deploy/check_server.sh`, блок «Дашборд в интернете»: домен, пароль,
-  служба caddy, DNS и ответ по HTTPS;
+* `deploy/check_server.sh`, блок «Caddy» (команда выше);
 * с телефона через мобильный интернет (не через домашний Wi-Fi):
   `https://prime.<домен>`, должна открыться страница пароля с замком в адресной строке;
 * если сертификат не выдан: `journalctl -u caddy -n 50`. Обычно причина в том,
@@ -622,7 +639,7 @@ ssh -i C:\keys\prime_server -p 2222 prime_admin@127.0.0.1 "~/prime-monitor/deplo
 | Модель | `LLM_BASE_URL` отвечает и модель `LLM_MODEL` есть в списке |
 | Бот | служба `prime-bot` работает и включена при загрузке |
 | Дашборд | служба `prime-dashboard` работает, порт 8501 отвечает только на 127.0.0.1, задан пароль |
-| Интернет | домен, пароль, служба `caddy`, DNS, ответ по HTTPS |
+| Caddy | установлен, служба работает и включена при загрузке, режим; с доменом DNS, сертификат, HTTPS |
 | Расписание | строка в crontab и последняя запись `logs/cron.log` |
 | Тесты | `pytest` |
 | База ПРАЙМ | подключение к PostgreSQL (`select 1`) |

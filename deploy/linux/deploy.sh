@@ -12,7 +12,8 @@
 #   3. ставит или обновляет строку cron (install_cron.sh);
 #   4. ставит или перезапускает службы prime-bot и prime-dashboard
 #      (install_services.sh); бот и дашборд, запущенные вручную, останавливает;
-#      если в .env задан PRIME_DOMAIN, ставит Caddy с HTTPS (install_caddy.sh);
+#   4а. ставит службу caddy перед дашбордом (install_caddy.sh): с PRIME_DOMAIN
+#      это HTTPS на prime.<домен>, без него http для домашней сети;
 #   5. запускает check_server.sh --quick.
 # Весь вывод дублируется в logs/deploy.log: когда, кто, какой коммит, итог проверки.
 # Повторный запуск безопасен: ничего не дублируется.
@@ -61,12 +62,9 @@ step "4. Бот и дашборд (службы systemd)"
 grep -q "^PRIME_DASHBOARD_PASSWORD=." .env || echo "ВНИМАНИЕ: PRIME_DASHBOARD_PASSWORD пуст, дашборд откроется без пароля"
 sudo "$PROJECT_DIR/deploy/linux/install_services.sh" "$PROJECT_DIR" "$(id -un)"
 
-step "4а. Дашборд в интернете (Caddy, HTTPS)"
-if grep -q "^PRIME_DOMAIN=." .env; then
-    sudo "$PROJECT_DIR/deploy/linux/install_caddy.sh" "$PROJECT_DIR"
-else
-    echo "PRIME_DOMAIN не задан: дашборд только на самом сервере, Caddy не ставлю"
-fi
+step "4а. Caddy (служба перед дашбордом)"
+grep -q "^PRIME_DOMAIN=." .env || echo "PRIME_DOMAIN не задан: Caddy будет отдавать дашборд по http только в домашней сети (2.6г)"
+sudo "$PROJECT_DIR/deploy/linux/install_caddy.sh" "$PROJECT_DIR"
 
 step "5. Проверка"
 sleep 3

@@ -79,20 +79,30 @@ fi
 [ "$code" = "200" ] && ok "дашборд отвечает на порту 8501" || fail "дашборд не отвечает на порту 8501 (код $code)"
 [ -n "$(env_val PRIME_DASHBOARD_PASSWORD)" ] && ok "пароль дашборда задан" || warn "PRIME_DASHBOARD_PASSWORD пуст: дашборд открыт всем, кто знает адрес"
 
-echo "== Дашборд в интернете (Caddy)"
-domain="$(env_val PRIME_DOMAIN)"; sub="$(env_val PRIME_SUBDOMAIN)"; host="${sub:-prime}.$domain"
-if [ -z "$domain" ]; then
-    warn "PRIME_DOMAIN пуст: дашборд не открыт в интернет (2.6г)"
+echo "== Caddy (прокси перед дашбордом, 2.6г)"
+if ! command -v caddy >/dev/null; then
+    fail "Caddy не установлен (deploy/linux/deploy.sh поставит)"
 else
-    ok "адрес дашборда https://$host"
-    [ -n "$(env_val PRIME_DASHBOARD_PASSWORD)" ] && ok "пароль дашборда задан" || fail "дашборд открыт в интернет без пароля (PRIME_DASHBOARD_PASSWORD)"
-    systemctl is-active --quiet caddy 2>/dev/null && ok "служба caddy работает" || fail "служба caddy не работает (2.6г)"
-    ip="$(getent ahostsv4 "$host" 2>/dev/null | awk 'NR==1{print $1}')"
-    [ -n "$ip" ] && ok "DNS: $host -> $ip" || fail "DNS: $host не находится (A-запись, 2.6г)"
-    # запрос к Caddy на этой же машине: проверяет сертификат и прокси без выхода в интернет
-    hc="$(curl -s -o /dev/null -w '%{http_code}' -m 15 --resolve "$host:443:127.0.0.1" "https://$host/_stcore/health")"
-    if [ "$hc" = "200" ]; then ok "HTTPS отвечает, сертификат действует"
-    else fail "https://$host не отвечает через Caddy (код $hc): сертификат не получен или порты 80/443 не проброшены, journalctl -u caddy"; fi
+    ok "Caddy установлен: $(caddy version 2>/dev/null | awk '{print $1}')"
+    systemctl is-active --quiet caddy && ok "служба caddy работает" || fail "служба caddy не работает (journalctl -u caddy -n 30)"
+    [ "$(systemctl is-enabled caddy 2>/dev/null)" = "enabled" ] && ok "caddy стартует при загрузке" || warn "caddy не включена при загрузке"
+    domain="$(env_val PRIME_DOMAIN)"; sub="$(env_val PRIME_SUBDOMAIN)"; host="${sub:-prime}.$domain"
+    if [ -z "$(env_val PRIME_DASHBOARD_PASSWORD)" ]; then
+        warn "пароля дашборда нет: Caddy отдаёт заглушку 503, дашборд наружу закрыт"
+    elif [ -z "$domain" ]; then
+        warn "PRIME_DOMAIN пуст: только http в домашней сети, из интернета не открыть"
+        hc="$(curl -s -o /dev/null -w '%{http_code}' -m 10 http://127.0.0.1/_stcore/health)"
+        [ "$hc" = "200" ] && ok "Caddy отдаёт дашборд на порту 80" || fail "Caddy не отдаёт дашборд на порту 80 (код $hc)"
+    else
+        ok "адрес дашборда https://$host"
+        ip="$(getent ahostsv4 "$host" 2>/dev/null | awk 'NR==1{print $1}')"
+        [ -n "$ip" ] && ok "DNS: $host -> $ip" || fail "DNS: $host не находится (A-запись, 2.6г)"
+        end="$(echo | timeout 10 openssl s_client -connect 127.0.0.1:443 -servername "$host" 2>/dev/null | openssl x509 -noout -enddate 2>/dev/null | cut -d= -f2)"
+        [ -n "$end" ] && ok "сертификат есть, действует до $end" || fail "сертификата нет: DNS ещё не обновился или порт 80 не доходит до ВМ (journalctl -u caddy -n 50)"
+        # запрос к Caddy на этой же машине: проверяет сертификат и прокси без выхода в интернет
+        hc="$(curl -s -o /dev/null -w '%{http_code}' -m 15 --resolve "$host:443:127.0.0.1" "https://$host/_stcore/health")"
+        [ "$hc" = "200" ] && ok "HTTPS отвечает: https://$host" || fail "https://$host не отвечает через Caddy (код $hc)"
+    fi
 fi
 
 echo "== Расписание"
