@@ -8,12 +8,12 @@
 |---|---|
 | `run.sh` | один запуск по расписанию: `prime report --next`, запись в `logs/cron.log`, сообщение в Telegram при сбое |
 | `notify_failure.py` | короткое сообщение «запуск за такую-то дату упал: тип ошибки», без паролей и токенов |
-| `check_server.sh` | проверка сервера одной командой: система, `.env`, Telegram, модель, бот, cron, тесты, база |
+| `check_server.sh` | проверка сервера одной командой: система, `.env`, Telegram, модель, бот, дашборд, cron, тесты, база |
 | `show_runs.py` | журнал автоматических запусков за 7 и более дней, для защиты |
 | `macos/install.sh` | расписание на macOS через launchd |
-| `linux/deploy.sh` | развернуть или обновить сервер одной командой: код, cron, служба бота, проверка |
+| `linux/deploy.sh` | развернуть или обновить сервер одной командой: код, cron, службы бота и дашборда, проверка |
 | `linux/install_cron.sh` | расписание на Linux через cron |
-| `linux/install_bot_service.sh` | `prime bot` службой systemd: работает постоянно, сам поднимается после перезагрузки и сбоя |
+| `linux/install_services.sh` | службы systemd: бот (`prime bot`) и дашборд (Streamlit); стартуют при загрузке ВМ и поднимаются после сбоя |
 | `windows/register-vm-autostart.ps1` | автозапуск виртуальной машины при включении Windows и отключение сна |
 
 ## Как это работает
@@ -143,7 +143,8 @@ Python-процесс не висит постоянно: запуск отра�
    * память 2048 МБ, 2 процессора, диск 20 ГБ.
 4. Настройки машины → «Сеть» → Адаптер 1: «NAT» → «Дополнительно» →
    «Проброс портов» → добавить правило: протокол TCP, порт хоста `2222`,
-   порт гостя `22`. Так к серверу можно зайти по SSH.
+   порт гостя `22`. Так к серверу можно зайти по SSH. Второе правило для
+   дашборда: TCP, `8501` → `8501` (2.6в).
 5. Запустите машину и установите Ubuntu:
    * язык English (так проще читать ошибки);
    * сеть и прокси оставить как есть;
@@ -318,14 +319,15 @@ uv run prime report --date 2026-06-10 --out stdout --no-send
 
 Когда `.env` заполнен, ручной запуск прошёл (2.4, 2.4а) и история досчитана
 (2.5: cron начнёт с первого необработанного дня), всё остальное
-ставит один скрипт: обновляет код, ставит cron, останавливает бота,
-запущенного вручную, ставит службу `prime-bot` и запускает проверку (2.8а).
+ставит один скрипт: обновляет код, ставит cron, ставит службы `prime-bot`
+и `prime-dashboard` (запущенные вручную бот и дашборд останавливает) и
+запускает проверку (2.8а).
 
 ```powershell
 ssh -t -i C:\keys\prime_server -p 2222 prime_admin@127.0.0.1 "~/prime-monitor/deploy/linux/deploy.sh"
 ```
 
-sudo спросит пароль один раз (для службы бота). Тот же скрипт обновляет
+sudo спросит пароль один раз (для служб). Тот же скрипт обновляет
 сервер до новой версии (2.8): повторный запуск ничего не дублирует, а службу
 просто перезапускает. Ниже подробности по шагам, если нужно что-то сделать
 отдельно.
@@ -359,7 +361,7 @@ sudo reboot          # спросит пароль prime_admin
 один раз, через `ssh -t` (sudo спросит пароль):
 
 ```bash
-sudo ~/prime-monitor/deploy/linux/install_bot_service.sh /home/prime_admin/prime-monitor prime_admin
+sudo ~/prime-monitor/deploy/linux/install_services.sh /home/prime_admin/prime-monitor prime_admin bot
 systemctl status prime-bot       # active (running)
 journalctl -u prime-bot -f       # «Бот @... слушает Telegram»
 ```
@@ -416,6 +418,35 @@ llama.cpp (`llama-server`) или LM Studio. Ниже вариант с Ollama.
 и в систему никто не вошёл, модель не работает: бот при этом отвечает, что
 агент недоступен, а сводки идут как обычно.
 
+### 2.6в. Дашборд службой
+
+Дашборд (Streamlit, `src/prime/dashboard/app.py`) тоже работает постоянно,
+службой `prime-dashboard`: стартует при загрузке ВМ сам, без входа и без
+ручного `streamlit run`, после сбоя поднимается через 15 секунд. Ставит её
+`deploy.sh` вместе с ботом; отдельно:
+
+```bash
+sudo ~/prime-monitor/deploy/linux/install_services.sh /home/prime_admin/prime-monitor prime_admin dashboard
+systemctl status prime-dashboard
+```
+
+Перед этим:
+
+1. Пароль в `.env`: `PRIME_DASHBOARD_PASSWORD=...`. Без него страницу увидит
+   любой, кто знает адрес. После смены пароля: `sudo systemctl restart prime-dashboard`.
+2. Проброс порта в VirtualBox, как для SSH (2.1, шаг 4): «Настроить» → «Сеть»
+   → «Проброс портов» → TCP, порт хоста `8501`, порт гостя `8501`. Или в
+   PowerShell на Windows при запущенной ВМ:
+   ```powershell
+   & "C:\Program Files\Oracle\VirtualBox\VBoxManage.exe" controlvm Prime_Monitor_Server natpf1 "dashboard,tcp,,8501,,8501"
+   ```
+3. Открыть: на Windows-компьютере http://localhost:8501, с других устройств
+   в домашней сети `http://<IPv4 Windows>:8501`. Если Windows спросит про
+   брандмауэр для VirtualBox, разрешите доступ в частной сети.
+
+Порт и адрес (8501, все адреса) заданы в `.streamlit/config.toml`. Дашборд
+только читает `data/prime.db` и сам перечитывает её после утреннего запуска.
+
 ### 2.7. Windows: машина стартует сама, компьютер не засыпает
 
 PowerShell **от имени администратора**, в папке с репозиторием на Windows
@@ -458,7 +489,7 @@ Windows спросит пароль вашей учётной записи: он
 ssh -t -i C:\keys\prime_server -p 2222 prime_admin@127.0.0.1 "~/prime-monitor/deploy/linux/deploy.sh"
 ```
 
-Скрипт сделает `git pull`, `uv sync`, перезапустит службу бота и покажет проверку.
+Скрипт сделает `git pull`, `uv sync`, перезапустит службы бота и дашборда и покажет проверку.
 
 `.env`, `data/prime.db` и `logs/` в Git не входят, `git pull` их не трогает:
 обработанные дни и журнал запусков сохраняются. Если в новой версии поменялся
@@ -490,6 +521,7 @@ ssh -i C:\keys\prime_server -p 2222 prime_admin@127.0.0.1 "~/prime-monitor/deplo
 | Telegram | токен принимается (`getMe`), имя бота |
 | Модель | `LLM_BASE_URL` отвечает и модель `LLM_MODEL` есть в списке |
 | Бот | служба `prime-bot` работает и включена при загрузке |
+| Дашборд | служба `prime-dashboard` работает, порт 8501 отвечает, задан пароль |
 | Расписание | строка в crontab и последняя запись `logs/cron.log` |
 | Тесты | `pytest` |
 | База ПРАЙМ | подключение к PostgreSQL (`select 1`) |

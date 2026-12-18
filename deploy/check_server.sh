@@ -67,6 +67,15 @@ if systemctl is-active --quiet prime-bot 2>/dev/null; then ok "служба prim
 elif pgrep -f "[b]in/prime bot" >/dev/null; then warn "бот запущен вручную, службы нет (2.6а)"
 else fail "бот не запущен"; fi
 
+echo "== Дашборд"
+if systemctl is-active --quiet prime-dashboard 2>/dev/null; then ok "служба prime-dashboard работает"
+    [ "$(systemctl is-enabled prime-dashboard 2>/dev/null)" = "enabled" ] && ok "prime-dashboard стартует при загрузке" || warn "prime-dashboard не включена при загрузке"
+elif pgrep -f "[s]treamlit run src/prime/dashboard" >/dev/null; then warn "дашборд запущен вручную, службы нет (2.6в)"
+else fail "дашборд не запущен (2.6в)"; fi
+code="$(curl -s -o /dev/null -w '%{http_code}' -m 10 http://127.0.0.1:8501/_stcore/health)"
+[ "$code" = "200" ] && ok "дашборд отвечает на порту 8501" || fail "дашборд не отвечает на порту 8501 (код $code)"
+[ -n "$(env_val PRIME_DASHBOARD_PASSWORD)" ] && ok "пароль дашборда задан" || warn "PRIME_DASHBOARD_PASSWORD пуст: дашборд открыт всем, кто знает адрес"
+
 echo "== Расписание"
 line="$(crontab -l 2>/dev/null | grep '# prime-monitor')"
 [ -n "$line" ] && ok "cron: ${line%% *} ${line#* }" | cut -c1-60 || warn "в crontab нет строки prime-monitor (2.6)"
