@@ -5,8 +5,9 @@
 #   1. переходит в папку проекта (cron и launchd стартуют из домашней папки);
 #   2. не даёт двум запускам идти одновременно;
 #   3. пишет начало и конец запуска в logs/cron.log;
-#   4. если запуск упал, отправляет короткое сообщение в Telegram
-#      (deploy/notify_failure.py) и выходит с тем же ненулевым кодом.
+#   4. если запуск упал так, что prime не смог сообщить сам (код не 1),
+#      отправляет сообщение в Telegram (deploy/notify_failure.py);
+#      выходит с тем же ненулевым кодом.
 #
 # Путь к uv берётся из переменной UV, иначе ищется в ~/.local/bin и PATH.
 # Пример строки crontab:
@@ -67,7 +68,12 @@ if [ "$CODE" -eq 0 ]; then
 fi
 
 echo "$(stamp) FAIL code=$CODE" >> "$CRON_LOG"
-"$UV" run --no-project --quiet python deploy/notify_failure.py \
-    --code "$CODE" --since "$START_TS" --host "$HOST" >> "$CRON_LOG" 2>&1 \
-    || echo "$(stamp) WARN сообщение о сбое не отправлено" >> "$CRON_LOG"
+# Код 1: prime сам поймал сбой и уже отправил алёрт во все чаты (prime/notify/failure.py).
+# Другие коды (2: ошибка настроек, 137: процесс убит, сбой uv) prime сообщить не мог,
+# поэтому сообщаем отсюда.
+if [ "$CODE" -ne 1 ]; then
+    "$UV" run --no-project --quiet python deploy/notify_failure.py \
+        --code "$CODE" --since "$START_TS" --host "$HOST" >> "$CRON_LOG" 2>&1 \
+        || echo "$(stamp) WARN сообщение о сбое не отправлено" >> "$CRON_LOG"
+fi
 exit "$CODE"

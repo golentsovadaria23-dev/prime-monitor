@@ -104,25 +104,52 @@ def cmd_report(args: argparse.Namespace, cfg: Config, secrets: Secrets) -> int:
         schema=cfg.schema,
         params=cfg.stages,
     )
-    store = storage.connect(cfg.db_path)
+    mode: str | None = None
+    current: date | None = None
+    remaining = 0
+    store = None
     try:
+        store = storage.connect(cfg.db_path)
         mode, dates = _dates(args, cfg, store)
         if not dates:
             log.info("Необработанных дней в периоде %s..%s нет", cfg.start, cfg.end)
             return 0
         engine = _engine(secrets)
-        for d in dates:
+        for i, d in enumerate(dates):
+            current, remaining = d, len(dates) - i - 1
             run_id = storage.start_run(store, d, mode)
             try:
                 pipeline.run_day(d, engine=engine, store=store, options=options, run_id=run_id)
             except Exception as exc:
                 storage.finish_run(store, run_id, "failed", mask_secrets(f"{type(exc).__name__}: {exc}"))
                 log.exception("День %s: сбой, день не отмечен обработанным", d)
+                _alert(options, current, exc, stage=pipeline.current_stage, mode=mode, remaining=remaining)
                 return 1
             storage.finish_run(store, run_id, "ok")
+        current = None
         return 0
+    except Exception as exc:  # сбой вне расчёта дня: база data/prime.db, подключение к ПРАЙМ
+        log.exception("prime report: сбой до или после расчёта дня")
+        _alert(options, current, exc, stage=None, mode=mode or _mode(args), remaining=remaining)
+        return 1
     finally:
-        store.close()
+        if store is not None:
+            store.close()
+
+
+def _mode(args: argparse.Namespace) -> str:
+    return "date" if args.date else "next" if args.next else "range"
+
+
+def _alert(options: pipeline.RunOptions, day: date | None, exc: BaseException, **kw: Any) -> None:
+    """Алёрт о сбое во все чаты сводки. Отправляется и при --no-send: молчать о сбое нельзя."""
+    from prime.notify.failure import build_failure_text, send_failure_alert
+
+    try:
+        text = build_failure_text(day, exc, **kw)
+        send_failure_alert(text, token=options.telegram_token, chat_ids=list(options.telegram_chat_ids))
+    except Exception:  # алёрт не должен заменять собой исходную ошибку
+        log.exception("Не удалось отправить алёрт о сбое")
 
 
 def _allowed_chats(config_path: Path) -> set[str]:
