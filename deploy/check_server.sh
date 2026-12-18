@@ -73,8 +73,27 @@ if systemctl is-active --quiet prime-dashboard 2>/dev/null; then ok "служб�
 elif pgrep -f "[s]treamlit run src/prime/dashboard" >/dev/null; then warn "дашборд запущен вручную, службы нет (2.6в)"
 else fail "дашборд не запущен (2.6в)"; fi
 code="$(curl -s -o /dev/null -w '%{http_code}' -m 10 http://127.0.0.1:8501/_stcore/health)"
+if ss -ltn 2>/dev/null | grep -Eq '(0\.0\.0\.0|\[::\]|\*):8501'; then
+    warn "Streamlit слушает все адреса, а должен только 127.0.0.1 (.streamlit/config.toml)"
+fi
 [ "$code" = "200" ] && ok "дашборд отвечает на порту 8501" || fail "дашборд не отвечает на порту 8501 (код $code)"
 [ -n "$(env_val PRIME_DASHBOARD_PASSWORD)" ] && ok "пароль дашборда задан" || warn "PRIME_DASHBOARD_PASSWORD пуст: дашборд открыт всем, кто знает адрес"
+
+echo "== Дашборд в интернете (Caddy)"
+domain="$(env_val PRIME_DOMAIN)"; sub="$(env_val PRIME_SUBDOMAIN)"; host="${sub:-prime}.$domain"
+if [ -z "$domain" ]; then
+    warn "PRIME_DOMAIN пуст: дашборд не открыт в интернет (2.6г)"
+else
+    ok "адрес дашборда https://$host"
+    [ -n "$(env_val PRIME_DASHBOARD_PASSWORD)" ] && ok "пароль дашборда задан" || fail "дашборд открыт в интернет без пароля (PRIME_DASHBOARD_PASSWORD)"
+    systemctl is-active --quiet caddy 2>/dev/null && ok "служба caddy работает" || fail "служба caddy не работает (2.6г)"
+    ip="$(getent ahostsv4 "$host" 2>/dev/null | awk 'NR==1{print $1}')"
+    [ -n "$ip" ] && ok "DNS: $host -> $ip" || fail "DNS: $host не находится (A-запись, 2.6г)"
+    # запрос к Caddy на этой же машине: проверяет сертификат и прокси без выхода в интернет
+    hc="$(curl -s -o /dev/null -w '%{http_code}' -m 15 --resolve "$host:443:127.0.0.1" "https://$host/_stcore/health")"
+    if [ "$hc" = "200" ]; then ok "HTTPS отвечает, сертификат действует"
+    else fail "https://$host не отвечает через Caddy (код $hc): сертификат не получен или порты 80/443 не проброшены, journalctl -u caddy"; fi
+fi
 
 echo "== Расписание"
 line="$(crontab -l 2>/dev/null | grep '# prime-monitor')"
