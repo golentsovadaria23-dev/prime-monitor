@@ -15,6 +15,8 @@
 # Повторный запуск обновляет Caddyfile и перечитывает настройки.
 
 set -euo pipefail
+# если что-то упадёт, сказать, где именно, а не завершиться молча
+trap 'echo "ОШИБКА: строка $LINENO, команда «$BASH_COMMAND», код $?" >&2' ERR
 
 if [ "$(id -u)" -ne 0 ]; then
     echo "Нужны права администратора: sudo $0 $*" >&2
@@ -30,7 +32,9 @@ fi
 PROJECT_DIR="${1:?укажите папку проекта, например /home/prime_admin/prime-monitor}"
 ENV_FILE="$PROJECT_DIR/.env"
 [ -f "$ENV_FILE" ] || { echo "Нет $ENV_FILE" >&2; exit 1; }
-env_val() { grep "^$1=" "$ENV_FILE" | tail -1 | cut -d= -f2- | sed "s/^['\"]//; s/['\"]\$//; s/\r\$//"; }
+# Значение из .env или пустая строка. «|| true»: grep без совпадения возвращает 1,
+# и с set -e -o pipefail скрипт молча завершился бы на первой пустой переменной.
+env_val() { { grep "^$1=" "$ENV_FILE" || true; } | tail -1 | cut -d= -f2- | sed "s/^['\"]//; s/['\"]\$//; s/\r\$//"; }
 
 DOMAIN="$(env_val PRIME_DOMAIN)"
 SUB="$(env_val PRIME_SUBDOMAIN)"; SUB="${SUB:-prime}"

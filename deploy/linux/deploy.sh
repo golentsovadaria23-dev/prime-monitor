@@ -19,6 +19,8 @@
 # Повторный запуск безопасен: ничего не дублируется.
 
 set -euo pipefail
+# если что-то упадёт, сказать, где именно, а не завершиться молча
+trap 'echo "ОШИБКА: строка $LINENO, команда «$BASH_COMMAND», код $?" >&2' ERR
 PROJECT_DIR="$(cd "$(dirname "$0")/../.." && pwd)"
 cd "$PROJECT_DIR"
 PULL=1; CRON_ARGS=()
