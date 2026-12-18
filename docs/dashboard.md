@@ -52,11 +52,12 @@ PRIME_DB=data/prime-demo.db uv run streamlit run src/prime/dashboard/app.py
 
 ## Доступ из сети
 
-* `.streamlit/config.toml`: порт 8501, слушает все адреса.
+* `.streamlit/config.toml`: порт 8501, только `127.0.0.1`. Снаружи дашборд
+  открывается через Caddy с HTTPS: `https://prime.<домен>` (`deploy/README.md`, 2.6г).
 * Пароль: `PRIME_DASHBOARD_PASSWORD` в `.env`. Если он задан, дашборд сначала
   спрашивает пароль. Без пароля страницу увидит любой, кто знает адрес.
 * Сервер: служба systemd `prime-dashboard` (автозапуск при загрузке ВМ и
   перезапуск при сбое), ставит её `deploy/linux/deploy.sh`. В VirtualBox с NAT
-  нужен проброс порта 8501, как для SSH: `deploy/README.md`, раздел 2.6в.
+  нужен проброс портов 80 и 443 для Caddy: `deploy/README.md`, раздел 2.6г.
 * Данные обновляются сами: после утреннего `prime report` дашборд видит новое
   время изменения `data/prime.db` и перечитывает базу.
