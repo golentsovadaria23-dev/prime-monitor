@@ -159,8 +159,24 @@ STAGES: dict[str, tuple[str, str, Callable]] = {
 
 _resolved: dict[str, Callable] = {}
 
+# Этап, который выполнялся последним. Если день упал, cli.py берёт отсюда
+# название этапа для алёрта о сбое.
+current_stage: str | None = None
+
 
 def stage(name: str) -> Callable:
+    """Реализация этапа (или заглушка), которая при вызове отмечает current_stage."""
+    func = _resolve(name)
+
+    def call(*args: Any, **kwargs: Any) -> Any:
+        global current_stage
+        current_stage = name
+        return func(*args, **kwargs)
+
+    return call
+
+
+def _resolve(name: str) -> Callable:
     """Найти реализацию этапа; если модуля или функции ещё нет, вернуть заглушку."""
     if name in _resolved:
         return _resolved[name]
@@ -200,6 +216,8 @@ def run_day(
     Если любой этап падает, исключение уходит наверх и день не отмечается
     обработанным: следующий запуск --next возьмёт его снова.
     """
+    global current_stage
+    current_stage = None
     result = DayResult(report_date=report_date)
     schema = options.schema
     log.info("День %s: старт", report_date)
@@ -232,6 +250,7 @@ def run_day(
     if options.send:
         deliver(result, options)
 
+    current_stage = "save_day"
     storage.save_day(store, result, run_id)
     log.info(
         "День %s: готово (проверок %d, метрик %d, аномалий %d, новых инцидентов %d)",

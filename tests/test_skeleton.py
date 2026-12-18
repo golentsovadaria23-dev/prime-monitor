@@ -227,3 +227,77 @@ def test_untrusted_day_keeps_incidents_open(store, monkeypatch):
     res = pipeline.run_day(date(2026, 3, 3), engine=None, store=store, options=opts)
     assert res.incidents.closed == []
     assert [i.key for i in storage.open_incidents(store)] == ["cancels_above_norm"]
+
+
+# ---------------------------------------------------------------- алёрт о сбое
+
+
+@pytest.fixture
+def sent_alerts(monkeypatch):
+    """Перехват алёртов о сбое: вместо Telegram складываем (текст, чаты)."""
+    from prime.notify import failure
+
+    sent = []
+    monkeypatch.setenv("TELEGRAM_BOT_TOKEN", "123456789:AAFakeTokenForTestsOnly_abcdefghijklmn")
+    monkeypatch.setenv("TELEGRAM_CHAT_IDS", "-1001,42")
+    monkeypatch.setattr(failure, "send_failure_alert",
+                        lambda text, *, token, chat_ids: sent.append((text, list(chat_ids))) or len(chat_ids))
+    return sent
+
+
+@pytest.mark.parametrize("extra", [[], ["--no-send"]])
+def test_failed_day_sends_alert_to_all_chats(cfg_path, monkeypatch, sent_alerts, extra):
+    def boom(*a, **k):
+        raise RuntimeError("connection to postgresql://u:secret@host failed")
+
+    monkeypatch.setitem(pipeline._resolved, "metrics", boom)
+    assert cli.main(["--config", str(cfg_path), "report", "--date", "2026-03-02", *extra]) == 1
+    [(text, chats)] = sent_alerts
+    assert chats == ["-1001", "42"]
+    assert "АЛЁРТ" in text
+    assert "02.03.2026 (данные за 01.03.2026)" in text
+    assert "расчёт метрик (metrics)" in text
+    assert "RuntimeError" in text and "secret" not in text and "u:***@host" in text
+    assert "--date 2026-03-02" in text  # как повторить
+
+
+def test_alert_in_range_says_what_is_left(cfg_path, monkeypatch, sent_alerts):
+    calls = []
+
+    def boom_on_second(*a, **k):
+        calls.append(1)
+        if len(calls) == 2:
+            raise ValueError("bad data")
+        return []
+
+    monkeypatch.setitem(pipeline._resolved, "checks", boom_on_second)
+    code = cli.main(["--config", str(cfg_path), "report", "--start", "2026-03-01", "--end", "2026-03-05", "--no-send"])
+    assert code == 1
+    [(text, _)] = sent_alerts
+    assert "02.03.2026" in text and "проверки качества данных (checks)" in text
+    assert "ещё 3 дн." in text
+
+
+def test_no_alert_when_all_ok(cfg_path, sent_alerts):
+    assert cli.main(["--config", str(cfg_path), "report", "--date", "2026-03-02", "--no-send"]) == 0
+    assert sent_alerts == []
+
+
+def test_alert_for_next_says_it_will_retry():
+    from prime.notify.failure import build_failure_text
+
+    text = build_failure_text(date(2026, 8, 24), "OperationalError: timeout", stage="save_day", mode="next", host="srv")
+    assert "по расписанию (--next), сервер srv" in text
+    assert "возьмёт этот же день снова" in text
+    assert "запись в data/prime.db" in text
+
+
+def test_failure_alert_survives_telegram_down(monkeypatch):
+    from prime.notify import failure, telegram
+
+    def down(*a, **k):
+        raise telegram.TelegramError("сетевая ошибка")
+
+    monkeypatch.setattr(telegram, "send_message", down)
+    assert failure.send_failure_alert("x", token="t", chat_ids=["1", "2"]) == 0
+    assert failure.send_failure_alert("x", token=None, chat_ids=["1"]) == 0
