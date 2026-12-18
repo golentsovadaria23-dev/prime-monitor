@@ -16,9 +16,11 @@ from __future__ import annotations
 import hmac
 import html
 import json
+import logging
 import os
 import sqlite3
 from datetime import date, timedelta
+from logging.handlers import RotatingFileHandler
 from pathlib import Path
 
 import pandas as pd
@@ -29,6 +31,32 @@ from dotenv import find_dotenv, load_dotenv
 load_dotenv(find_dotenv(usecwd=True))
 DEFAULT_DB = os.environ.get("PRIME_DB", "data/prime.db")
 PASSWORD = os.environ.get("PRIME_DASHBOARD_PASSWORD", "")
+LOG_PATH = Path(os.environ.get("PRIME_DASHBOARD_LOG", "logs/dashboard.log"))
+
+
+def _access_log() -> logging.Logger:
+    """Журнал входов в logs/dashboard.log: успешные входы и неверные пароли.
+
+    Сам пароль не пишется. Streamlit перезапускает скрипт на каждое действие,
+    поэтому обработчик добавляется один раз на процесс.
+    """
+    logger = logging.getLogger("prime.dashboard.access")
+    if not logger.handlers:
+        LOG_PATH.parent.mkdir(parents=True, exist_ok=True)
+        handler = RotatingFileHandler(LOG_PATH, maxBytes=1_000_000, backupCount=3, encoding="utf-8")
+        handler.setFormatter(logging.Formatter("%(asctime)s %(levelname)s %(message)s"))
+        logger.addHandler(handler)
+        logger.setLevel(logging.INFO)
+        logger.propagate = False
+    return logger
+
+
+def _client() -> str:
+    """Адрес посетителя, если Streamlit его знает. За NAT VirtualBox это 10.0.2.2."""
+    try:
+        return str(st.context.ip_address or "неизвестен")
+    except Exception:  # старый Streamlit без st.context.ip_address
+        return "неизвестен"
 
 # ---------------------------------------------------------------- справочники
 
@@ -210,9 +238,17 @@ if PASSWORD and not st.session_state.get("auth"):
     if pwd:
         if hmac.compare_digest(pwd.encode(), PASSWORD.encode()):
             st.session_state["auth"] = True
+            _access_log().info("вход в дашборд, адрес %s", _client())
             st.rerun()
+        if st.session_state.get("last_bad") != pwd:  # одна запись на попытку, не на каждую перерисовку
+            st.session_state["last_bad"] = pwd
+            _access_log().warning("неверный пароль, адрес %s", _client())
         st.error("Неверный пароль.")
     st.stop()
+
+if not PASSWORD and not st.session_state.get("logged_open"):
+    st.session_state["logged_open"] = True
+    _access_log().warning("дашборд открыт без пароля (PRIME_DASHBOARD_PASSWORD пуст), адрес %s", _client())
 
 # ---------------------------------------------------------------- чтение базы
 

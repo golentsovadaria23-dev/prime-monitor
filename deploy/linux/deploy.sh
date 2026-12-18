@@ -13,6 +13,7 @@
 #   4. ставит или перезапускает службы prime-bot и prime-dashboard
 #      (install_services.sh); бот и дашборд, запущенные вручную, останавливает;
 #   5. запускает check_server.sh --quick.
+# Весь вывод дублируется в logs/deploy.log: когда, кто, какой коммит, итог проверки.
 # Повторный запуск безопасен: ничего не дублируется.
 
 set -euo pipefail
@@ -32,6 +33,13 @@ if [ "$(id -u)" -eq 0 ]; then
 fi
 UV="$HOME/.local/bin/uv"; [ -x "$UV" ] || UV="$(command -v uv)"
 step() { printf '\n== %s\n' "$1"; }
+
+# весь вывод дублируется в logs/deploy.log: когда, кто, какой коммит, итог
+mkdir -p logs
+exec > >(tee -a logs/deploy.log) 2>&1
+echo
+echo "######## deploy $(date '+%Y-%m-%d %H:%M:%S %z'), пользователь $(id -un), было: $(git log -1 --format='%h %s')"
+trap 'code=$?; echo "######## deploy завершён $(date "+%H:%M:%S"), код $code"' EXIT
 
 step "1. Код и зависимости"
 if [ "$PULL" -eq 1 ]; then git pull --ff-only; fi
@@ -54,4 +62,4 @@ sudo "$PROJECT_DIR/deploy/linux/install_services.sh" "$PROJECT_DIR" "$(id -un)"
 
 step "5. Проверка"
 sleep 3
-deploy/check_server.sh --quick || true
+if deploy/check_server.sh --quick; then echo "Проверка: без ошибок"; else echo "Проверка: есть ошибки (FAIL выше)"; fi
