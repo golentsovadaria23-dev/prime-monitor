@@ -31,7 +31,7 @@ chat_id = []
 # ---------------------------------------------------------------
 
 [report]
-out = "stdout"     # telegram | stdout | file; telegram, когда будет notify/telegram.py
+out = "telegram"   # куда по умолчанию уходит сводка: telegram | stdout | file; разово меняется флагом --out
 dir = "reports"    # куда писать при --out file
 
 [checks]

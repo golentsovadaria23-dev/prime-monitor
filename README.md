@@ -89,7 +89,7 @@ uv run jupyter lab
 7. Запись результатов и отметка «день обработан» в одной транзакции.
 
 ```bash
-uv run prime report --date 2026-08-24                    # отчёт за дату
+uv run prime report --date 2026-08-24                    # отчёт за дату, сводка в Telegram (out в config.toml)
 uv run prime report --next                               # следующий необработанный день (для расписания)
 uv run prime report --start 2026-03-01 --end 2026-03-31 --no-send   # пересчёт периода
 uv run prime report --date 2026-08-24 --out stdout       # без Telegram
@@ -230,7 +230,7 @@ curl -LsSf https://astral.sh/uv/install.sh | sh && source ~/.local/bin/env
 git clone https://github.com/golentsovadaria23-dev/prime-monitor.git && cd prime-monitor
 uv sync
 cp .env.example .env && chmod 600 .env && nano .env
-uv run prime report --date 2026-06-10 --out stdout --no-send   # сначала ручной запуск
+uv run prime report --date 2026-06-10 --out stdout            # сначала ручной запуск, в консоль
 deploy/linux/install_cron.sh                                   # потом расписание
 ```
 
