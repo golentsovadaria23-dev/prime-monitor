@@ -70,4 +70,16 @@ sudo "$PROJECT_DIR/deploy/linux/install_caddy.sh" "$PROJECT_DIR"
 
 step "5. Проверка"
 sleep 3
+# Первый сертификат Let's Encrypt Caddy получает 10-60 секунд после запуска:
+# ждём его, иначе проверка покажет FAIL, хотя всё в порядке.
+domain="$(grep "^PRIME_DOMAIN=" .env | tail -1 | cut -d= -f2- || true)"
+if [ -n "$domain" ]; then
+    sub="$(grep "^PRIME_SUBDOMAIN=" .env | tail -1 | cut -d= -f2- || true)"; host="${sub:-prime}.$domain"
+    echo "Жду сертификат для $host (до 90 секунд)"
+    for _ in $(seq 1 30); do
+        code="$(curl -s -o /dev/null -w '%{http_code}' -m 5 --resolve "$host:443:127.0.0.1" "https://$host/_stcore/health" || true)"
+        [ "$code" = "200" ] && { echo "HTTPS готов"; break; }
+        sleep 3
+    done
+fi
 if deploy/check_server.sh --quick; then echo "Проверка: без ошибок"; else echo "Проверка: есть ошибки (FAIL выше)"; fi
