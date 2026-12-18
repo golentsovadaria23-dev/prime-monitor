@@ -98,7 +98,7 @@ else
         ip="$(getent ahostsv4 "$host" 2>/dev/null | awk 'NR==1{print $1}')"
         [ -n "$ip" ] && ok "DNS: $host -> $ip" || fail "DNS: $host не находится (A-запись, 2.6г)"
         end="$(echo | timeout 10 openssl s_client -connect 127.0.0.1:443 -servername "$host" 2>/dev/null | openssl x509 -noout -enddate 2>/dev/null | cut -d= -f2)"
-        [ -n "$end" ] && ok "сертификат есть, действует до $end" || fail "сертификата нет: DNS ещё не обновился или порт 80 не доходит до ВМ (journalctl -u caddy -n 50)"
+        [ -n "$end" ] && ok "сертификат есть, действует до $end" || fail "сертификата нет: если Caddy запущен только что, подождите минуту и повторите; иначе DNS или порты 80/443 (journalctl -u caddy -n 50)"
         # запрос к Caddy на этой же машине: проверяет сертификат и прокси без выхода в интернет
         hc="$(curl -s -o /dev/null -w '%{http_code}' -m 15 --resolve "$host:443:127.0.0.1" "https://$host/_stcore/health")"
         [ "$hc" = "200" ] && ok "HTTPS отвечает: https://$host" || fail "https://$host не отвечает через Caddy (код $hc)"
