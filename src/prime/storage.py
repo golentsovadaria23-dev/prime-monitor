@@ -151,7 +151,9 @@ def save_day(conn: sqlite3.Connection, result: DayResult, run_id: int | None) ->
         conn.execute("delete from check_results where report_date = ?", (d,))
         conn.execute("delete from incidents where opened_on = ?", (d,))
         conn.execute(
-            "update incidents set status = 'open', closed_on = null where closed_on = ?", (d,)
+            """update incidents set status = 'open', closed_on = null
+               where closed_on = ? and key not in (select key from incidents where status = 'open')""",
+            (d,),
         )
 
         conn.executemany(
@@ -172,16 +174,22 @@ def save_day(conn: sqlite3.Connection, result: DayResult, run_id: int | None) ->
             ],
         )
         for inc in result.incidents.opened:
+            # Дату могли пересчитать позже следующих. Если по этому ключу уже открыт
+            # более поздний инцидент, новый заканчивается там, где начался поздний:
+            # открытый инцидент с ключом может быть только один.
+            later = conn.execute(
+                "select min(opened_on) from incidents where key = ? and status = 'open'", (inc.key,)
+            ).fetchone()[0]
             cur = conn.execute(
-                """insert into incidents (key, metric, opened_on, status, reason)
-                   values (?, ?, ?, 'open', ?)""",
-                (inc.key, inc.metric, inc.opened_on.isoformat(), inc.reason),
+                """insert into incidents (key, metric, opened_on, closed_on, status, reason)
+                   values (?, ?, ?, ?, ?, ?)""",
+                (inc.key, inc.metric, inc.opened_on.isoformat(), later, "closed" if later else "open", inc.reason),
             )
             inc.id = int(cur.lastrowid)
         for inc in result.incidents.closed:
             conn.execute(
-                "update incidents set status = 'closed', closed_on = ? where key = ? and status = 'open'",
-                ((inc.closed_on or result.report_date).isoformat(), inc.key),
+                "update incidents set status = 'closed', closed_on = ? where id = ?",
+                ((inc.closed_on or result.report_date).isoformat(), inc.id),
             )
         conn.execute(
             """insert into processed_days (report_date, processed_at, run_id, day_trusted)
@@ -237,9 +245,17 @@ def next_unprocessed(conn: sqlite3.Connection, start: date, end: date) -> date |
     return None
 
 
-def open_incidents(conn: sqlite3.Connection) -> list[Incident]:
+def open_incidents(conn: sqlite3.Connection, before: date | None = None) -> list[Incident]:
+    """Открытые инциденты: сейчас или, если задана before, на утро этой даты.
+
+    Второе нужно при пересчёте дня: инцидент, который открылся в эту же дату,
+    должен открыться заново, а более поздние не должны влиять на прошлое.
+    """
+    where, params = "status = 'open'", ()
+    if before is not None:
+        where, params = "opened_on < ? and (closed_on is null or closed_on >= ?)", (before.isoformat(),) * 2
     rows = conn.execute(
-        "select id, key, metric, opened_on, reason from incidents where status = 'open' order by opened_on"
+        f"select id, key, metric, opened_on, reason from incidents where {where} order by opened_on", params
     ).fetchall()
     return [
         Incident(key=r["key"], metric=r["metric"], opened_on=date.fromisoformat(r["opened_on"]),

@@ -240,7 +240,7 @@ def run_day(
         result.anomalies = list(stage("rules")(result, history=history, params=options.stage("alerts")))
 
     result.incidents = stage("incidents")(
-        storage.open_incidents(store),
+        storage.open_incidents(store, before=report_date),
         result.anomalies,
         report_date,
         params=options.stage("alerts"),
