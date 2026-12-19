@@ -256,12 +256,15 @@ def metric_history(
     window: str = "day",
     dims: dict[str, str] | None = None,
 ) -> list[tuple[date, float | None]]:
-    """Значения метрики за `days` дат отчёта строго до `before` (без будущего)."""
+    """Значения метрики за `days` дат отчёта строго до `before` (без будущего).
+
+    Недостоверные дни пропускаются: норма считается только по проверенным."""
     since = before - timedelta(days=days)
     rows = conn.execute(
         """select report_date, value from metrics_daily
            where name = ? and window = ? and dims = ?
              and report_date >= ? and report_date < ?
+             and report_date not in (select report_date from processed_days where day_trusted = 0)
            order by report_date""",
         (name, window, _dims(dims), since.isoformat(), before.isoformat()),
     ).fetchall()

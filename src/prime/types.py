@@ -51,6 +51,12 @@ class CheckResult:
     details: dict[str, Any] = field(default_factory=dict)
     metrics: tuple[str, ...] = ()
 
+    @property
+    def status(self) -> str:
+        """fail, pass, warning или skipped. Последние два лежат в details["status"]
+        и проверку не проваливают: см. prime/checks.py."""
+        return "fail" if not self.passed else str(self.details.get("status", "pass"))
+
 
 @dataclass(frozen=True)
 class MetricValue:

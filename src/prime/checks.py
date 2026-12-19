@@ -1,121 +1,298 @@
-"""Проверки качества данных (компонент 3.4). Заготовка: функции пока пустые.
+"""Проверки качества данных (компонент 3.4).
 
-Это проверки данных ПРАЙМ, а не тесты кода. Методология: ветка
-docs/data-quality (docs/monitoring/data_quality.md).
+Это проверки данных ПРАЙМ, а не тесты кода. Методология Даши:
+docs/monitoring/methodology.md и ветка docs/data-quality.
 
 Проверки 1-3 решают, можно ли доверять дню целиком (day_level=True).
-Если хоть одна не прошла, pipeline не запускает бизнес-алёрты, а сводка
-показывает предупреждение о данных. Проверки 4-7 решают, можно ли доверять
-конкретным цифрам: в CheckResult.metrics перечисляются метрики под вопросом.
+Если хоть одна не прошла, pipeline не запускает бизнес-алёрты, сводка
+показывает предупреждение о данных, а платёжные метрики, в окно которых
+попал такой день, не публикуются (quality.py). Проверки 4-7 решают, можно
+ли доверять конкретным цифрам: в CheckResult.metrics перечисляются метрики
+под вопросом.
+
+Статусы (CheckResult.status): fail, pass, а также warning и skipped. Два
+последних не проваливают проверку (passed=True): warning это известная
+странность, которая на наши цифры не влияет, skipped это «проверить нечем».
 
 Окно проверок: отчётный день [report_date - 1, report_date) в UTC.
 Запросы считают агрегаты в базе ПРАЙМ (через prime.db и файлы в sql/),
 сырые таблицы в Python не выгружаются. Пороги приходят в params из
-раздела [checks] config.toml.
+раздела [checks] config.toml, там же записано, как они подобраны.
 """
 
 from __future__ import annotations
 
 import logging
-from collections.abc import Callable
-from datetime import date
+from collections.abc import Mapping
+from datetime import date, timedelta
+from decimal import Decimal
+from statistics import median
 from typing import Any
 
+from prime.db import PrimeDB, fetch_all, fetch_one, utc_midnight
 from prime.types import CheckResult
 
 log = logging.getLogger(__name__)
 
+DEFAULTS: dict[str, Any] = {
+    "norm_weeks": 8,
+    "min_points": 4,
+    "empty_hours": 3,
+    "tail_hours": 6,
+    "tail_min_ratio": 0.5,
+    "volume_tolerance": 0.5,
+    "volume_warning": 0.3,
+    "duplicate_window_minutes": 60,
+    "duplicate_max_share": 0.01,
+    "revenue_tolerance": 0.01,
+}
 
-# ---------------------------------------------------------------- проверки дня (1-3)
+# На сколько дней назад ищем недостоверные дни: столько смотрит факторный
+# анализ (две недели), остальным метрикам хватает меньшего.
+LOOKBACK_DAYS = 14
+
+PAYMENT_METRICS = ("revenue", "payments", "avg_payment", "failed_share")
+
+NAMES = {
+    1: "Данные за день есть",
+    2: "День загружен целиком",
+    3: "Объём платежей в норме",
+    4: "Корректные значения",
+    5: "Цены тарифов не пересекаются",
+    6: "Нет массовых повторных списаний",
+    7: "Выручка сходится с источником",
+}
+
+Hours = Mapping[date, list[int]]  # день -> 24 числа платежей по часам UTC
 
 
-def check_dates_present(engine: Any, report_date: date, *, schema: str, params: dict) -> CheckResult:
-    """1. Все даты на месте.
+def _result(check_id: int, status: str, message: str = "", *, metrics: tuple[str, ...] = (),
+            **details: Any) -> CheckResult:
+    return CheckResult(
+        check_id=check_id, name=NAMES[check_id], passed=status != "fail", day_level=check_id <= 3,
+        message=message, details={"status": status, **details}, metrics=metrics,
+    )
 
-    Сверяем с календарём (generate_series), а не через groupby: день без
-    единого платежа в groupby просто не появится. FAIL, если за отчётный
-    день нет ни одной записи payments. День вне истории базы: пропуск.
+
+def _pct(x: float) -> str:
+    return f"{x * 100:.1f}".replace(".", ",") + "%"
+
+
+# ---------------------------------------------------------------- проверки дня (1-3), чистые функции
+
+
+def check_dates_present(hours: Hours, day: date, params: dict) -> CheckResult:
+    """1. За день есть хоть одна запись payments.
+
+    День берём из календаря, а не из группировки: пустой день в ней не появится.
     """
-    raise NotImplementedError
+    start = params.get("history_start")
+    if start and day < start:
+        return _result(1, "skipped", "день раньше начала истории")
+    n = sum(hours.get(day, ()))
+    if n == 0:
+        return _result(1, "fail", "за день нет ни одного платежа", rows=0)
+    return _result(1, "pass", rows=n)
 
 
-def check_day_complete(engine: Any, report_date: date, *, schema: str, params: dict) -> CheckResult:
-    """2. День загружен целиком: платежи есть во все часы.
+def _same_weekday(hours: Hours, day: date, weeks: int) -> list[list[int]]:
+    """Часовые профили того же дня недели за прошлые недели, пустые дни пропускаем."""
+    past = (hours.get(day - timedelta(days=7 * i)) for i in range(1, weeks + 1))
+    return [h for h in past if h and sum(h) > 0]
 
-    Число платежей по 24 часам UTC, пустые часы дополняются нулями.
-    Подозрительно: несколько ожидаемо активных часов подряд без платежей,
-    особенно в конце суток.
+
+def check_day_complete(hours: Hours, day: date, params: dict) -> CheckResult:
+    """2. День загружен целиком.
+
+    Два признака обрыва: несколько обычно активных часов подряд без платежей
+    и слишком маленькая доля последних часов суток. Второй нужен потому, что
+    неполная выгрузка может не оборваться, а постепенно сойти на нет: 30.08.2026
+    ни один час не пуст, но на последние 6 часов пришлось 6% платежей вместо 25%.
     """
-    raise NotImplementedError
+    p = {**DEFAULTS, **params}
+    today = hours.get(day)
+    if not today or sum(today) == 0:
+        return _result(2, "skipped", "за день нет платежей, см. проверку 1")
+    past = _same_weekday(hours, day, int(p["norm_weeks"]))
+    if len(past) < int(p["min_points"]):
+        return _result(2, "skipped", "мало истории для сравнения", points=len(past))
+
+    run = longest = longest_end = 0
+    for h in range(24):
+        active = median(x[h] for x in past) > 0
+        run = run + 1 if active and today[h] == 0 else 0
+        if run > longest:
+            longest, longest_end = run, h
+    if longest >= int(p["empty_hours"]):
+        return _result(2, "fail", f"нет платежей с {longest_end - longest + 1:02d}:00 до {longest_end + 1:02d}:00 UTC",
+                       empty_hours=longest)
+
+    tail = int(p["tail_hours"])
+    share = sum(today[-tail:]) / sum(today)
+    usual = median(sum(x[-tail:]) / sum(x) for x in past)
+    if usual and share < float(p["tail_min_ratio"]) * usual:
+        return _result(
+            2, "fail",
+            f"платежи обрываются к концу суток: на последние {tail} ч пришлось {_pct(share)} "
+            f"платежей, обычно {_pct(usual)}",
+            tail_share=share, usual_tail_share=usual,
+        )
+    return _result(2, "pass", tail_share=share, usual_tail_share=usual)
 
 
-def check_volume(engine: Any, report_date: date, *, schema: str, params: dict) -> CheckResult:
-    """3. Объём строк в пределах нормы для этого дня недели.
+def check_volume(hours: Hours, day: date, params: dict) -> CheckResult:
+    """3. Число записей payments против медианы того же дня недели."""
+    p = {**DEFAULTS, **params}
+    n = sum(hours.get(day, ()))
+    if n == 0:
+        return _result(3, "skipped", "за день нет платежей, см. проверку 1")
+    past = [sum(x) for x in _same_weekday(hours, day, int(p["norm_weeks"]))]
+    if len(past) < int(p["min_points"]):
+        return _result(3, "skipped", "мало истории для сравнения", points=len(past))
+    norm = median(past)
+    delta = n / norm - 1
+    message = f"{n} записей при обычных {norm:.0f} ({delta * 100:+.0f}%)"
+    status = "pass"
+    if abs(delta) > float(p["volume_tolerance"]):
+        status = "fail"
+    elif abs(delta) > float(p["volume_warning"]):
+        status = "warning"
+    return _result(3, status, "" if status == "pass" else message, rows=n, norm=norm)
 
-    Число записей payments за день против медианы того же дня недели за
-    прошлые недели. Допуск: params["volume_tolerance"].
+
+DAY_CHECKS = (check_dates_present, check_day_complete, check_volume)
+
+
+def bad_days(hours: Hours, report_date: date, params: dict, *, lookback: int = LOOKBACK_DAYS) -> list[date]:
+    """Недостоверные дни среди последних `lookback` суток перед датой отчёта.
+
+    Считаем заново по источнику, а не по data/prime.db: ответ не зависит от
+    того, какие дни уже обработаны, и отчёт за любую дату воспроизводим.
     """
-    raise NotImplementedError
+    days = (report_date - timedelta(days=i) for i in range(lookback, 0, -1))
+    return [d for d in days if any(not check(hours, d, params).passed for check in DAY_CHECKS)]
+
+
+def load_hours(engine: Any, report_date: date, *, schema: str, params: dict) -> dict[date, list[int]]:
+    """Часовые профили за все дни, которые нужны проверкам 1-3 и bad_days."""
+    weeks = int(params.get("norm_weeks", DEFAULTS["norm_weeks"]))
+    start = report_date - timedelta(days=LOOKBACK_DAYS + 7 * weeks)
+    out = {start + timedelta(days=i): [0] * 24 for i in range((report_date - start).days)}
+    window = {"start": utc_midnight(start), "end": utc_midnight(report_date)}
+    for row in fetch_all(engine, "check_hourly", window, schema):
+        out[row["day"]][row["hour"]] = row["n"]
+    return out
 
 
 # ---------------------------------------------------------------- проверки цифр (4-7)
 
 
+def _day_window(report_date: date) -> dict[str, Any]:
+    return {"start": utc_midnight(report_date - timedelta(days=1)), "end": utc_midnight(report_date)}
+
+
 def check_values(engine: Any, report_date: date, *, schema: str, params: dict) -> CheckResult:
-    """4. Корректные значения: сумма > 0, известные статусы, сессия не
-    заканчивается раньше начала. При провале под вопросом revenue и связанные метрики.
-    """
-    raise NotImplementedError
+    """4. Корректные значения и ключи: сумма > 0, известные статусы, нет
+    повторов payment_id и платежей без подписки, отмена не раньше начала."""
+    row = fetch_one(engine, "check_values", _day_window(report_date), schema)
+    problems = {
+        "bad_amount": ("сумма пустая или не больше нуля", ("revenue", "avg_payment")),
+        "bad_status": ("неизвестный статус платежа", PAYMENT_METRICS),
+        "duplicate_ids": ("повторяется payment_id", PAYMENT_METRICS),
+        "no_subscription": ("платёж без подписки", ("revenue", "payments")),
+        "bad_sub_dates": ("подписка закончилась раньше начала", ("cancels", "active_subs", "churn_7d")),
+        "no_owner": ("подписка без владельца", ("new_subs", "cancels")),
+    }
+    found = {k: int(row[k]) for k in problems if row[k]}
+    if not found:
+        return _result(4, "pass")
+    metrics = tuple(dict.fromkeys(m for k in found for m in problems[k][1]))
+    return _result(4, "fail", "; ".join(f"{problems[k][0]}: {n}" for k, n in found.items()),
+                   metrics=metrics, **found)
 
 
 def check_tariff_intervals(engine: Any, report_date: date, *, schema: str, params: dict) -> CheckResult:
-    """5. Интервалы цен тарифов не пересекаются (tariffs: valid_from, valid_to)."""
-    raise NotImplementedError
+    """5. В отчётный день у тарифа одна цена.
+
+    Пересечение даёт warning, а не fail: наши метрики берут суммы из payments
+    и к ценам по датам не присоединяются, поэтому выручка не двоится. Если
+    появится метрика с таким соединением, проверку нужно сделать строгой.
+    """
+    day = report_date - timedelta(days=1)
+    rows = fetch_all(engine, "check_tariff_overlaps", {"day": day}, schema)
+    if not rows:
+        return _result(5, "pass")
+    text = "; ".join(f"тариф {r['tariff_id']}: {r['fee_a']:g} и {r['fee_b']:g} ₽" for r in rows)
+    return _result(5, "warning", f"две цены в один день ({text}), на метрики не влияет", overlaps=len(rows))
 
 
 def check_duplicate_charges(engine: Any, report_date: date, *, schema: str, params: dict) -> CheckResult:
-    """6. Нет повторных списаний: та же подписка, та же сумма, в пределах часа.
+    """6. Повторные списания: та же подписка, та же сумма, в пределах часа.
 
-    Окно: params["duplicate_window_minutes"]. При провале под вопросом
-    revenue, payments, avg_payment.
+    Единичные повторы есть почти каждый день, поэтому проверяем их долю
+    среди успешных платежей, а не само наличие.
     """
-    raise NotImplementedError
+    p = {**DEFAULTS, **params}
+    minutes = int(p["duplicate_window_minutes"])
+    row = fetch_one(engine, "check_duplicate_charges", {**_day_window(report_date), "minutes": minutes}, schema)
+    n, total = int(row["n_repeats"]), int(row["n_success"])
+    share = n / total if total else 0.0
+    details = {"repeats": n, "share": share, "amount": float(row["amount_repeats"])}
+    if share > float(p["duplicate_max_share"]):
+        return _result(6, "fail", f"{n} повторов в пределах {minutes} мин, {_pct(share)} успешных платежей",
+                       metrics=("revenue", "payments", "avg_payment"), **details)
+    return _result(6, "pass", **details)
 
 
 def check_revenue_reconciles(engine: Any, report_date: date, *, schema: str, params: dict) -> CheckResult:
-    """7. Выручка сходится с суммой успешных платежей в источнике.
+    """7. Выручка, которую берут метрики, сходится с PostgreSQL до копейки.
 
-    Допуск: params["revenue_tolerance"].
+    Метрики считают payments_summary в ClickHouse, если он настроен. Сверяем
+    этот результат с прямой суммой в PostgreSQL и с суммой после соединения
+    с подписками и клиентами (по ней считаются разрезы).
     """
-    raise NotImplementedError
+    p = {**DEFAULTS, **params}
+    window = _day_window(report_date)
+    source = fetch_one(engine, "payments_summary", window, schema, source="pg")
+    others = {"после соединения с клиентами": fetch_one(engine, "check_revenue_joined", window, schema)}
+    if isinstance(engine, PrimeDB) and engine.ch is not None:
+        others["в ClickHouse"] = fetch_one(engine, "payments_summary", window, schema, source="ch")
+
+    base = Decimal(str(source["revenue"]))
+    tolerance = Decimal(str(p["revenue_tolerance"]))
+    problems = []
+    for where, row in others.items():
+        money = Decimal(str(row["revenue"])) - base
+        count = int(row["n_success"]) - int(source["n_success"])
+        if abs(money) > tolerance or count:
+            problems.append(f"{where} {money:+.2f} ₽ и {count:+d} платежей")
+    if problems:
+        return _result(7, "fail", "расхождение с источником: " + "; ".join(problems),
+                       metrics=("revenue", "payments", "avg_payment"), source_revenue=float(base))
+    return _result(7, "pass", source_revenue=float(base))
+
+
+VALUE_CHECKS = (check_values, check_tariff_intervals, check_duplicate_charges, check_revenue_reconciles)
 
 
 # ---------------------------------------------------------------- точка входа этапа
-
-CheckFn = Callable[..., CheckResult]
-
-# Проверки, которые уже реализованы. Добавляйте функцию сюда, когда она готова:
-# пока список пуст, этап ничего не проверяет и день считается достоверным.
-ENABLED: list[CheckFn] = []
-
-ALL: list[CheckFn] = [
-    check_dates_present,
-    check_day_complete,
-    check_volume,
-    check_values,
-    check_tariff_intervals,
-    check_duplicate_charges,
-    check_revenue_reconciles,
-]
 
 
 def run_checks(engine: Any, report_date: date, *, schema: str, params: dict) -> list[CheckResult]:
     """Этап pipeline: выполнить проверки за дату отчёта.
 
-    Возвращает по одному CheckResult на проверку. Сбой подключения к базе
-    не превращается в «проверка не прошла»: исключение уходит наверх,
-    и день не отмечается обработанным.
+    Возвращает по одному CheckResult на проверку. В details первой лежит
+    bad_days: недостоверные дни за две недели, по ним quality.py решает, какие
+    недельные цифры нельзя публиковать. Сбой подключения к базе не превращается
+    в «проверка не прошла»: исключение уходит наверх, и день не отмечается
+    обработанным.
     """
-    if len(ENABLED) < len(ALL):
-        log.debug("Проверки качества: реализовано %d из %d", len(ENABLED), len(ALL))
-    return [check(engine, report_date, schema=schema, params=params) for check in ENABLED]
+    day = report_date - timedelta(days=1)
+    hours = load_hours(engine, report_date, schema=schema, params=params)
+    results = [check(hours, day, params) for check in DAY_CHECKS]
+    results[0].details["bad_days"] = [d.isoformat() for d in bad_days(hours, report_date, params)]
+    results += [check(engine, report_date, schema=schema, params=params) for check in VALUE_CHECKS]
+    for r in results:
+        if r.status != "pass":
+            log.info("Проверка %d (%s): %s. %s", r.check_id, r.name, r.status, r.message)
+    return results

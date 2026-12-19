@@ -30,7 +30,7 @@ from functools import partial
 from pathlib import Path
 from typing import Any
 
-from prime import storage
+from prime import quality, storage
 from prime.types import (
     Anomaly,
     CheckResult,
@@ -233,6 +233,7 @@ def run_day(
 
     result.metrics = list(stage("metrics")(engine, report_date, schema=schema, params=options.stage("metrics")))
     result.factor = stage("factor")(engine, report_date, schema=schema, params=options.stage("factor"))
+    quality.block_untrusted(result, recovery_days=int(options.stage("metrics").get("recovery_days", 3)))
 
     if result.day_trusted:
         history = partial(storage.metric_history, store)
