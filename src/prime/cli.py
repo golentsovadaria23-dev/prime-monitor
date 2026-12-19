@@ -5,6 +5,7 @@
     prime report --start 2026-03-01 --end 2026-03-31 --no-send   пересчёт периода
     prime report --date 2026-08-24 --out stdout       без Telegram
     prime bot                                         слушать Telegram (работает постоянно)
+    prime report --next --no-agent                    то же без агента, есть и у prime bot
 
 Это единственное место, где читается config.toml: отсюда параметры
 расходятся по функциям аргументами.
@@ -61,7 +62,14 @@ def build_parser() -> argparse.ArgumentParser:
 
     bot = sub.add_parser("bot", help="слушать Telegram: приветствие в новых чатах и ответы агента на упоминания")
     bot.add_argument("--once", action="store_true", help="один опрос Telegram и выход (для проверки)")
+    for cmd in (rep, bot):
+        cmd.add_argument("--no-agent", action="store_true",
+                         help="работать без агента: без расследований и ответов на вопросы (или AGENT_ENABLED=0 в .env)")
     return parser
+
+
+def _agent_on(args: argparse.Namespace, secrets: Secrets) -> bool:
+    return secrets.agent_enabled and not args.no_agent
 
 
 def _dates(args: argparse.Namespace, cfg: Config, store) -> tuple[str, list[date]]:
@@ -105,6 +113,7 @@ def cmd_report(args: argparse.Namespace, cfg: Config, secrets: Secrets) -> int:
         params=cfg.stages,
         config_path=args.config,
         log_dir=cfg.log_dir,
+        agent=_agent_on(args, secrets),
     )
     mode: str | None = None
     current: date | None = None
@@ -177,13 +186,17 @@ def cmd_bot(args: argparse.Namespace, cfg: Config, secrets: Secrets) -> int:
     from prime.bot import agent, listener
 
     token = secrets.require_telegram()
-    llm = secrets.llm()
-    if not llm.configured:
-        log.warning("LLM_BASE_URL или LLM_MODEL не заданы: бот будет здороваться, но агент отвечать не сможет")
+    if not _agent_on(args, secrets):
+        log.info("Агент выключен: бот здоровается в чатах, на вопросы не отвечает")
+        ask = agent.disabled
     else:
-        log.info("Агент: модель %s на %s", llm.model, llm.base_url)
-    ask = partial(agent.answer, db_path=cfg.db_path, llm=llm, engine=_engine(secrets), schema=cfg.schema,
-                  params=cfg.stages, log_dir=cfg.log_dir)
+        llm = secrets.llm()
+        if not llm.configured:
+            log.warning("LLM_BASE_URL или LLM_MODEL не заданы: бот будет здороваться, но агент отвечать не сможет")
+        else:
+            log.info("Агент: модель %s на %s", llm.model, llm.base_url)
+        ask = partial(agent.answer, db_path=cfg.db_path, llm=llm, engine=_engine(secrets), schema=cfg.schema,
+                      params=cfg.stages, log_dir=cfg.log_dir)
     try:
         listener.run(
             token=token,

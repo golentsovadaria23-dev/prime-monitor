@@ -90,6 +90,7 @@ uv run prime report --date 2026-08-24                    # отчёт за да�
 uv run prime report --next                               # следующий необработанный день (для расписания)
 uv run prime report --start 2026-03-01 --end 2026-03-31 --no-send   # пересчёт периода
 uv run prime report --date 2026-08-24 --out stdout       # без Telegram
+uv run prime report --next --no-agent                   # без агента, у prime bot такой признак тоже есть
 uv run prime bot                                         # бот: приветствие в чатах и ответы агента
 uv run --group dashboard streamlit run src/prime/dashboard/app.py   # дашборд, http://127.0.0.1:8501
 ```

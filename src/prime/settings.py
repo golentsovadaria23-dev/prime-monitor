@@ -49,6 +49,8 @@ class Secrets:
     llm_api_key: str | None = field(repr=False, default=None)
     llm_num_ctx: int | None = None  # размер контекста; задан: запросы идут в родной API Ollama
 
+    agent_enabled: bool = True  # AGENT_ENABLED=0: сервис без агента, то же самое, что --no-agent
+
     def llm(self) -> Any:
         """Настройки модели для агента (prime.agent.llm.LLMSettings)."""
         from prime.agent.llm import LLMSettings
@@ -142,6 +144,7 @@ def load_secrets() -> Secrets:
         llm_model=os.environ.get("LLM_MODEL") or None,
         llm_api_key=os.environ.get("LLM_API_KEY") or None,
         llm_num_ctx=int(os.environ.get("LLM_NUM_CTX") or 0) or None,
+        agent_enabled=(os.environ.get("AGENT_ENABLED") or "1").strip().lower() not in ("0", "false", "no", "off"),
     )
 
 

@@ -53,7 +53,19 @@ uv run python -m prime.investigator --date 2026-08-31 --out stdout      # сбо
 uv run python -m prime.investigator --incident 12 --out stdout --force  # инцидент, заново
 ```
 
-Выключить: `enabled = false` в разделе `[investigator]` файла `config.toml`.
+## Запуск без агента
+
+```bash
+uv run prime report --next --no-agent   # сводка и алёрты как обычно, расследования не запускаются
+uv run prime bot --no-agent             # бот здоровается в чатах, на вопрос отвечает, что агент выключен
+```
+
+Для расписания и службы бота команды менять не нужно: `AGENT_ENABLED=0` в `.env`
+делает то же самое. Отчёт увидит строку при следующем запуске, бота нужно
+перезапустить. Модель и `LLM_*` без агента не нужны.
+
+Выключить только расследования, оставив ответы в чате: `enabled = false` в разделе
+`[investigator]` файла `config.toml`.
 
 ## Чего агент не знает
 

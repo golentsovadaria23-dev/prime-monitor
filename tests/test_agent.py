@@ -307,6 +307,40 @@ def test_data_failure_hook_once_per_series(store, monkeypatch, tmp_path):
     assert run(19, {1}, send=False) == []
 
 
+def test_report_without_agent_runs_no_hooks(store, monkeypatch, tmp_path):
+    assert _run(store, monkeypatch, tmp_path, date(2026, 4, 15), {1}, agent=False) == []
+    assert storage.is_processed(store, date(2026, 4, 15))  # сам отчёт посчитан
+    assert (tmp_path / "report_2026-04-15.txt").exists()
+
+
+@pytest.mark.parametrize("argv, env, on", [
+    (["report", "--next"], None, True), (["report", "--next", "--no-agent"], None, False),
+    (["bot", "--no-agent"], None, False), (["bot"], "0", False), (["bot"], "off", False),
+    (["report", "--next"], "1", True), (["report", "--next"], "", True),
+])
+def test_agent_switch(monkeypatch, argv, env, on):
+    from prime import cli, settings
+
+    monkeypatch.setattr(settings, "load_dotenv", lambda *a: None)
+    monkeypatch.delenv("AGENT_ENABLED", raising=False)
+    if env is not None:
+        monkeypatch.setenv("AGENT_ENABLED", env)
+    assert cli._agent_on(cli.build_parser().parse_args(argv), settings.load_secrets()) is on
+
+
+def test_bot_without_agent_touches_neither_model_nor_base(monkeypatch, tmp_path):
+    from prime import cli, settings
+    from prime.bot import listener
+
+    got = {}
+    monkeypatch.setattr(listener, "run", lambda **kw: got.update(kw))
+    monkeypatch.setattr(cli, "_engine", lambda s: pytest.fail("без агента база боту не нужна"))
+    args = cli.build_parser().parse_args(["bot", "--no-agent"])
+    cfg = settings.load_config(Path("config.toml"))
+    assert cli.cmd_bot(args, cfg, settings.Secrets(prime_dsn="x", telegram_token="1:x")) == 0
+    assert "выключен" in got["ask"]("вопрос", history=[], on_busy=None).text
+
+
 def test_hook_starts_separate_process(monkeypatch, tmp_path):
     started = []
 

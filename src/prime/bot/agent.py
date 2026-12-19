@@ -62,6 +62,11 @@ class Answer:
     charts: list[Chart] = field(default_factory=list)
 
 
+def disabled(question: str, **_: Any) -> Answer:
+    """Вместо answer, когда сервис запущен без агента: ни модель, ни базу не трогаем."""
+    return Answer("Агент сейчас выключен, на вопросы не отвечаю. Ежедневные сводки приходят как обычно.")
+
+
 def answer(
     question: str,
     *,

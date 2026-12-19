@@ -407,6 +407,7 @@ journalctl -u prime-bot -f       # «Бот @... слушает Telegram»
 Модель запускаем на Windows-хосте: у виртуальной машины всего 2 ГБ памяти.
 Бот обращается к ней через OpenAI-совместимый API, поэтому подойдёт Ollama,
 llama.cpp (`llama-server`) или LM Studio. Ниже вариант с Ollama.
+Сервис работает и без модели: `AGENT_ENABLED=0` в `.env` (docs/agent.md).
 
 1. Поставьте Ollama для Windows: https://ollama.com/download
 2. Скачайте модель с поддержкой вызова инструментов (tool calling), PowerShell:

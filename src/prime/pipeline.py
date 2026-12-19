@@ -62,6 +62,7 @@ class RunOptions:
     params: dict[str, dict[str, Any]] | None = None  # разделы этапов из config.toml
     config_path: Path = Path("config.toml")  # его же получает процесс расследователя
     log_dir: Path = Path("logs")
+    agent: bool = True  # False: сервис без агента, хуки расследования не вызываются (--no-agent)
 
     def stage(self, name: str) -> dict[str, Any]:
         return dict((self.params or {}).get(name, {}))
@@ -276,7 +277,9 @@ def run_day(
         log.warning("День %s: открыт инцидент %s (id %s): %s", report_date, i.key, i.id, i.reason)
     for i in result.incidents.closed:
         log.info("День %s: закрыт инцидент %s (id %s)", report_date, i.key, i.id)
-    if options.send:
+    if options.send and not options.agent:
+        log.info("День %s: агент выключен, расследования не запускаются", report_date)
+    elif options.send:
         notify_data_failure(result, options, storage.failed_checks(store, report_date - timedelta(days=1)))
         notify_incidents(result, options)
     log.info(
