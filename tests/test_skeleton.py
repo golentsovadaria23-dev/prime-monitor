@@ -192,15 +192,30 @@ def test_incident_is_reported_once(store, monkeypatch, tmp_path):
     alerts = []
     anomaly = Anomaly("cancels_above_norm", "cancels", 14120, 250, "Отмены: 14 120 ⚠")
     monkeypatch.setitem(pipeline._resolved, "rules", lambda *a, **k: [anomaly])
-    monkeypatch.setitem(pipeline._resolved, "on_alert", lambda inc, res: alerts.append(inc.key))
+    monkeypatch.setitem(pipeline._resolved, "on_alert", lambda inc, res: alerts.append((inc.key, inc.id)))
     opts = pipeline.RunOptions(out="file", out_dir=tmp_path)
     for day in (2, 3):
         pipeline.run_day(date(2026, 3, day), engine=None, store=store, options=opts)
-    assert alerts == ["cancels_above_norm"]
+    assert [k for k, _ in alerts] == ["cancels_above_norm"]
+    saved = store.execute("select id from incidents where key = 'cancels_above_norm'").fetchone()[0]
+    assert alerts[0][1] == saved  # хук получает инцидент уже с id из data/prime.db
     monkeypatch.setitem(pipeline._resolved, "rules", lambda *a, **k: [])
     res = pipeline.run_day(date(2026, 3, 4), engine=None, store=store, options=opts)
     assert [i.key for i in res.incidents.closed] == ["cancels_above_norm"]
     assert storage.open_incidents(store) == []
+
+
+def test_failing_hook_does_not_fail_saved_day(store, monkeypatch, tmp_path):
+    anomaly = Anomaly("cancels_above_norm", "cancels", 14120, 250, "Отмены: 14 120 ⚠")
+    monkeypatch.setitem(pipeline._resolved, "rules", lambda *a, **k: [anomaly])
+
+    def boom(inc, res):
+        raise RuntimeError("агент недоступен")
+
+    monkeypatch.setitem(pipeline._resolved, "on_alert", boom)
+    opts = pipeline.RunOptions(out="file", out_dir=tmp_path)
+    pipeline.run_day(date(2026, 3, 2), engine=None, store=store, options=opts)
+    assert storage.is_processed(store, date(2026, 3, 2))
 
 
 def test_rerun_keeps_incident(store, monkeypatch):

@@ -35,15 +35,16 @@
 | Метрики | `prime.analytics.metrics.compute_metrics` | `(engine, report_date, *, schema, params)` | `list[MetricValue]` |
 | Факторный анализ | `prime.analytics.factor.factor_analysis` | `(engine, report_date, *, schema, params)` | `FactorResult \| None` |
 | Правила | `prime.alerts.rules.evaluate` | `(result, *, history, params)` | `list[Anomaly]` |
-| Инциденты | `prime.alerts.incidents.update_incidents` | `(open_incidents, anomalies, report_date, *, params, day_trusted)` | `IncidentUpdate` |
+| Инциденты | `prime.alerts.incidents.update_incidents` | `(open_incidents, anomalies, report_date, *, params, day_trusted, checked)` | `IncidentUpdate` |
 | Сводка | `prime.report.build_report` | `(result, *, params)` | `Report` |
 | Telegram | `prime.notify.telegram.send_report` | `(report, *, token, chat_id)`, chat_id: строка или список | `None` |
 | Хук алёрта | `prime.notify.hooks.on_alert` | `(incident, result)` | `None` |
 
 Пояснения:
 
-* `engine`: `sqlalchemy.Engine` к ПРАЙМ. Его создаёт `cli.py`: через
-  `prime.db.get_engine(dsn)`, когда появится `db.py`, а до того напрямую.
+* `engine`: подключение к ПРАЙМ. Его создаёт `cli.py` через
+  `prime.db.get_sources(dsn, clickhouse)`: это `PrimeDB` с PostgreSQL и, если
+  в `.env` есть `CH_*`, ClickHouse. Атрибуты `Engine` проксируются в PostgreSQL.
   Запросы и агрегаты считаются в базе, в Python приходят готовые цифры.
 * `store`: соединение с `data/prime.db`. Внешние API кэшируют ответы
   через `storage.get_external(store, source, day)` и `storage.put_external(...)`.
@@ -67,25 +68,31 @@
   `before`, без недостоверных дней. Норма по дню недели берётся отсюда.
 * `Anomaly.key`: устойчивый ключ события (`cancels_above_norm`). Пока
   инцидент с этим ключом открыт, новый не открывается и сообщение не уходит.
+* `checked` в инцидентах: `result.rules_checked`, ключи правил, которые в этот
+  день сравнили метрику с нормой (их записывает `evaluate`). Инцидент закрывается
+  только по проверенному правилу. Если правило пропущено (метрика под вопросом
+  после проверок 4-9, нет значения, мало истории, правило выключено), инцидент
+  остаётся открытым.
 * `day_trusted` в инцидентах: в недостоверный день правила не запускаются,
   поэтому открытые инциденты не закрываются, а остаются в `still_open`.
 * Имена метрик, на которые опираются правила (окно `day`): `cancels` (итог
   и разрез `channel`), `failed_share`, `revenue`, `new_subs`.
-* `on_alert` вызывается один раз на каждый новый инцидент после отправки сводки.
+* `on_alert` вызывается один раз на каждый новый инцидент после отправки сводки
+  и записи дня (`save_day`), поэтому `incident.id` уже заполнен. Сбой хука пишется
+  в журнал и день не роняет.
 
 ## Заготовки
 
-В ветке каркаса лежат заготовки модулей, которые ещё никто не пишет:
-`notify/hooks.py` (`on_alert` пока пишет в журнал) и
+Заготовками остаются `notify/hooks.py` (`on_alert` пока пишет в журнал) и
 `investigator/` (`python -m prime.investigator --incident <id>`). Остальные
-модули этапов пишутся в своих ветках. `tests/test_interfaces.py` сверяет
+этапы написаны. `tests/test_interfaces.py` сверяет
 подписи настоящих функций этапов с заглушками из `pipeline.STAGES`.
 
 ## Порядок внутри дня
 
 `run_day` вызывает этапы в таком порядке: ставка и тип дня, проверки,
 метрики, факторный анализ, правила (только для достоверного дня),
-инциденты, сводка, отправка и хук, запись. Запись результатов и отметка
+инциденты, сводка, отправка, запись, хук по новым инцидентам. Запись результатов и отметка
 «день обработан» идут одной транзакцией (`storage.save_day`). Если любой
 этап упал, день не отмечается, в `runs` остаётся `failed` с текстом ошибки
 без секретов, а `prime report --next` возьмёт этот день снова.

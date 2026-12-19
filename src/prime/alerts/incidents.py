@@ -10,7 +10,10 @@
   инцидент продолжается (still_open), повторно не пишем. Так всплеск
   отмен 22-23 августа даёт одно сообщение, а не два.
 * Закрытие. Инцидент закрывается в первый достоверный день, когда его
-  правило не сработало, то есть метрика вернулась в норму.
+  правило проверило метрику и не сработало, то есть метрика вернулась в норму.
+  Если правило в этот день не проверялось (метрика под вопросом после
+  проверок 4-9, нет значения, мало истории, правило выключено), инцидент
+  продолжается: rules.evaluate отдаёт ключи проверенных правил в checked.
 
 Почему закрываем по одному спокойному дню:
   1. Норма робастная (медиана и MAD), а k подобран так, что обычные дни
@@ -46,6 +49,7 @@ def update_incidents(
     *,
     params: Mapping[str, Any] | None = None,
     day_trusted: bool = True,
+    checked: Iterable[str] | None = None,
 ) -> IncidentUpdate:
     """Этап «Инциденты»: что открыть, что закрыть, что продолжается.
 
@@ -53,6 +57,9 @@ def update_incidents(
     anomalies: срабатывания правил за этот день.
     day_trusted: прошли ли проверки дня 1-3. В недостоверный день ничего
     не открывается и не закрывается.
+    checked: ключи правил, которые в этот день сравнили с нормой
+    (DayResult.rules_checked). Закрываются только их инциденты, остальные
+    продолжаются. None: закрывается всё, что не сработало.
     """
     by_key: dict[str, Incident] = {}
     for inc in open_incidents:
@@ -73,10 +80,15 @@ def update_incidents(
         for key, a in fired.items()
         if key not in by_key
     ]
-    still_open = [inc for key, inc in by_key.items() if key in fired]
+    done = None if checked is None else set(checked)
+
+    def back_to_norm(key: str) -> bool:
+        return key not in fired and (done is None or key in done)
+
+    still_open = [inc for key, inc in by_key.items() if not back_to_norm(key)]
     closed = [
         replace(inc, status="closed", closed_on=report_date)
         for key, inc in by_key.items()
-        if key not in fired
+        if back_to_norm(key)
     ]
     return IncidentUpdate(opened=opened, closed=closed, still_open=still_open)

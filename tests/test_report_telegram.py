@@ -123,6 +123,13 @@ def test_no_repeat_for_still_open_incident():
     assert "Продолжаются" in msgs[0] and "с 22.08" in msgs[0]
 
 
+def test_share_alert_shows_percent_not_zero():
+    a = Anomaly("failed_share_above_norm", "failed_share", 0.09, 0.03, "Доля неуспешных платежей: 9,0% ⚠️")
+    inc = Incident(a.key, a.metric, date(2026, 8, 24), reason=a.message)
+    text = rep.build_alert(inc, day(anomalies=[a], incidents=IncidentUpdate(opened=[inc])))
+    assert "Что изменилось: 9,0% при норме ~3,0% (×3,0)" in text
+
+
 def test_build_report_joins_messages_and_draws_chart():
     report = rep.build_report(day(), params={})
     assert rep.split_messages(report.text) == rep.build_messages(day())

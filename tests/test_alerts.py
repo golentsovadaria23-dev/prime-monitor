@@ -179,6 +179,28 @@ def test_untrusted_day_does_not_close():
     assert up.closed == [] and len(up.still_open) == 1
 
 
+def test_unchecked_rule_does_not_close():
+    """Правило не проверялось (метрика под вопросом): инцидент продолжается, проверенное закрывается."""
+    d = date(2026, 8, 25)
+    open_now = [Incident("cancels_above_norm", "cancels", date(2026, 8, 23), id=1),
+                Incident("revenue_below_norm", "revenue", date(2026, 8, 23), id=2)]
+    up = incidents.update_incidents(open_now, [], d, params={}, checked={"revenue_below_norm"})
+    assert [i.key for i in up.still_open] == ["cancels_above_norm"]
+    assert [i.key for i in up.closed] == ["revenue_below_norm"]
+
+
+def test_evaluate_reports_checked_rules():
+    d = date(2026, 8, 24)
+    checks = trusted_checks() + [CheckResult(4, "значения", False, False, metrics=("cancels",))]
+    result = DayResult(d, checks=checks, metrics=day_metrics(d))
+    rules.evaluate(result, history=fake_history(build_history(d)), params={"disabled": ["new_subs_below_norm"]})
+    assert result.rules_checked == {"failed_share_above_norm", "revenue_below_norm"}
+
+    result = DayResult(d, checks=trusted_checks(ok=False), metrics=day_metrics(d))
+    rules.evaluate(result, history=fake_history(build_history(d)), params={})
+    assert result.rules_checked == frozenset()
+
+
 def test_same_key_twice_in_one_day_is_one_incident():
     up = incidents.update_incidents([], [anomaly(), anomaly()], date(2026, 8, 23), params={})
     assert len(up.opened) == 1

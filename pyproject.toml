@@ -6,6 +6,7 @@ requires-python = ">=3.12"
 dependencies = [
     "certifi>=2026.7.22",
     "clickhouse-connect>=1.14.0",
+    "httpx>=0.28",
     "ipykernel>=7.0",
     "jupyterlab>=4.4",
     "matplotlib>=3.10",

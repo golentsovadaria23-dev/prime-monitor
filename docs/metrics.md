@@ -106,7 +106,7 @@
 
 ## Агрегаты дашборда
 
-Договор с дашбордом: `docs/dashboard.md` (ветка дашборда). Код: `src/prime/analytics/dashboard.py`,
+Договор с дашбордом: `docs/dashboard.md`. Код: `src/prime/analytics/dashboard.py`,
 запросы `src/prime/sql/dash_*.sql`. Их вызывает `compute_metrics` при утреннем запуске,
 результат пишется в `metrics_daily`, дашборд в ПРАЙМ не ходит. Выключаются `dashboard = false` в `[metrics]`.
 

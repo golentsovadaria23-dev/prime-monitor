@@ -62,6 +62,7 @@ METRIC_LABELS = {
     "net_growth": "Чистый прирост",
     "churn_7d": "Отток за 7 дней",
     "money_at_risk": "Деньги под угрозой",
+    "subs_at_risk": "Подписки под угрозой",
     "recovered_3d_share": "Восстановлено за 3 дня",
     "failed_share_by_method": "Доля отказов по способу оплаты",
 }
@@ -379,6 +380,19 @@ def _anomaly_for(incident: Incident, anomalies: list[Anomaly]) -> Anomaly | None
     return None
 
 
+SHARE_METRICS = frozenset({"failed_share", "churn_7d", "recovered_3d_share", "failed_share_by_method"})
+MONEY_METRICS = frozenset({"revenue", "avg_payment", "money_at_risk"})
+
+
+def _value_format(metric: str):
+    """Как показать значение метрики: доля в процентах, деньги в рублях, иначе штуки."""
+    if metric in SHARE_METRICS:
+        return fmt_share
+    if metric in MONEY_METRICS:
+        return fmt_money
+    return fmt_count
+
+
 def build_alert(incident: Incident, result: DayResult) -> str:
     """Сообщение о новом инциденте: что случилось, что изменилось, что проверить."""
     a = _anomaly_for(incident, result.anomalies)
@@ -387,7 +401,8 @@ def build_alert(incident: Incident, result: DayResult) -> str:
 
     if a and a.norm:
         ratio = a.value / a.norm if a.norm else None
-        changed = f"{fmt_count(a.value)} при норме ~{fmt_count(a.norm)}"
+        fmt = _value_format(incident.metric)
+        changed = f"{fmt(a.value)} при норме ~{fmt(a.norm)}"
         if ratio and ratio >= 1.5:
             changed += f" (×{_group(ratio, 0 if ratio >= 10 else 1)})"
         lines += ["", f"Что изменилось: {changed}"]
