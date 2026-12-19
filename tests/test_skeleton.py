@@ -192,7 +192,7 @@ def test_incident_is_reported_once(store, monkeypatch, tmp_path):
     alerts = []
     anomaly = Anomaly("cancels_above_norm", "cancels", 14120, 250, "Отмены: 14 120 ⚠")
     monkeypatch.setitem(pipeline._resolved, "rules", lambda *a, **k: [anomaly])
-    monkeypatch.setitem(pipeline._resolved, "on_alert", lambda inc, res: alerts.append((inc.key, inc.id)))
+    monkeypatch.setitem(pipeline._resolved, "on_alert", lambda inc, res, **k: alerts.append((inc.key, inc.id)))
     opts = pipeline.RunOptions(out="file", out_dir=tmp_path)
     for day in (2, 3):
         pipeline.run_day(date(2026, 3, day), engine=None, store=store, options=opts)
@@ -209,7 +209,7 @@ def test_failing_hook_does_not_fail_saved_day(store, monkeypatch, tmp_path):
     anomaly = Anomaly("cancels_above_norm", "cancels", 14120, 250, "Отмены: 14 120 ⚠")
     monkeypatch.setitem(pipeline._resolved, "rules", lambda *a, **k: [anomaly])
 
-    def boom(inc, res):
+    def boom(inc, res, **k):
         raise RuntimeError("агент недоступен")
 
     monkeypatch.setitem(pipeline._resolved, "on_alert", boom)

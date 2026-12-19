@@ -67,3 +67,8 @@ mad_floor_share = 0.05     # MAD не меньше 5% медианы, чтобы
 # новые подписки тихи с 4
 k_by_rule = { failed_share_above_norm = 7.0, revenue_below_norm = 3.0, new_subs_below_norm = 4.0 }
 # disabled = []                                   # выключенные правила по ключу
+
+[investigator]
+# Агент-расследователь: запускается сам, если не прошла проверка данных или открылся инцидент.
+# Модель задаётся в .env (LLM_BASE_URL, LLM_MODEL, LLM_NUM_CTX).
+enabled = true

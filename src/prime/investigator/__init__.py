@@ -1,15 +1,16 @@
-"""Агент-расследователь (доп. компонент). Заготовка.
+"""Агент-расследователь (доп. компонент).
 
-Запускается отдельным процессом из notify/hooks.py по новому инциденту:
+Запускается отдельным процессом из notify/hooks.py:
 
-    uv run python -m prime.investigator --incident 12
+    uv run python -m prime.investigator --date 2026-04-15      не прошли проверки данных
+    uv run python -m prime.investigator --incident 12          открылся инцидент по метрике
+    ... --out stdout                                           показать вывод, никуда не отправлять
 
-Берёт инцидент и метрики из data/prime.db, задаёт уточняющие запросы
-к базе ПРАЙМ (разрезы по каналу, тарифу, способу оплаты, часам) и
-присылает в Telegram короткую версию причины. Сам ничего не меняет
-ни в ПРАЙМ, ни в локальной базе, кроме записи своего вывода.
+Код находит таблицу и час отклонения, локальная модель проверяет версии и
+пишет вывод. Он сохраняется в таблицу investigations (data/prime.db) и уходит
+в Telegram ответом на сводку. В ПРАЙМ расследователь ничего не меняет.
 """
 
-from prime.investigator.agent import Finding, investigate
+from prime.investigator.agent import Case, Finding, investigate
 
-__all__ = ["Finding", "investigate"]
+__all__ = ["Case", "Finding", "investigate"]

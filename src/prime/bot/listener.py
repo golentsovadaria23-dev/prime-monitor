@@ -6,7 +6,10 @@
   и присылает chat_id этого чата с инструкцией, куда его вписать.
 * Бота упомянули (@имя_бота вопрос), ответили на его сообщение, написали
   /ask вопрос или пишут ему в личку: вопрос уходит агенту (prime.bot.agent),
-  ответ приходит ответом на сообщение.
+  ответ приходит ответом на сообщение. Если ответить на сообщение бота, агент
+  помнит предыдущие сообщения этой цепочки (prime.bot.dialogs).
+* Вопросы идут к модели по одному, в порядке поступления. Если она занята,
+  бот сразу об этом пишет и отвечает, когда дойдёт очередь.
 * Агент отвечает только в подключённых чатах: тех, что перечислены в
   TELEGRAM_CHAT_IDS (.env) или [telegram] chat_id (config.toml). Иначе любой,
   кто добавит бота в свой чат, нагружал бы модель и читал метрики.
@@ -30,13 +33,15 @@ import json
 import logging
 import time
 from collections.abc import Callable
+from concurrent.futures import Future, ThreadPoolExecutor
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
 import httpx
 
-from prime.notify.telegram import TelegramError, _call
+from prime.bot.dialogs import Dialogs
+from prime.notify.telegram import TelegramError, _call, send_photo
 
 log = logging.getLogger(__name__)
 
@@ -60,6 +65,8 @@ class Reply:
     text: str
     reply_to: int | None = None
     ask: str | None = None  # вопрос агенту: text тогда не отправляется, вместо него ответ агента
+    parent: int | None = None  # сообщение бота, на которое ответили: отсюда берётся память диалога
+    parent_text: str = ""
 
 
 # ---------------------------------------------------------------- тексты
@@ -164,7 +171,8 @@ def handle_update(update: dict, bot: BotIdentity, allowed: set[str]) -> list[Rep
         return [Reply(chat_id, greeting(chat_id, chat_id in allowed, bot), reply_to=message_id)]
 
     private = chat.get("type") == "private"
-    reply_to_bot = ((message.get("reply_to_message") or {}).get("from") or {}).get("id") == bot.id
+    quoted = message.get("reply_to_message") or {}
+    reply_to_bot = (quoted.get("from") or {}).get("id") == bot.id
     if cmd == COMMAND_ASK:
         question = rest
     elif private or reply_to_bot or _mentions_bot(message, bot):
@@ -177,7 +185,9 @@ def handle_update(update: dict, bot: BotIdentity, allowed: set[str]) -> list[Rep
     if not question:
         return [Reply(chat_id, "Напишите вопрос после упоминания, например: какая выручка была вчера?",
                       reply_to=message_id)]
-    return [Reply(chat_id, "", reply_to=message_id, ask=question)]
+    return [Reply(chat_id, "", reply_to=message_id, ask=question,
+                  parent=quoted.get("message_id") if reply_to_bot else None,
+                  parent_text=(quoted.get("text") or quoted.get("caption") or "") if reply_to_bot else "")]
 
 
 # ---------------------------------------------------------------- цикл
@@ -195,18 +205,79 @@ def _save_offset(path: Path, offset: int) -> None:
     path.write_text(json.dumps({"offset": offset}), encoding="utf-8")
 
 
-def _send(client: httpx.Client, token: str, reply: Reply, text: str) -> None:
+def _send(client: httpx.Client, token: str, reply: Reply, text: str) -> int | None:
     data: dict[str, Any] = {"chat_id": reply.chat_id, "text": text, "disable_web_page_preview": True}
     if reply.reply_to:
         data["reply_parameters"] = {"message_id": reply.reply_to, "allow_sending_without_reply": True}
-    _call(client, token, "sendMessage", data=data)
+    return _call(client, token, "sendMessage", data=data).get("message_id")
+
+
+BUSY = "⏳ Агент сейчас занят другой задачей. Ваш вопрос в очереди, отвечу, как освобожусь."
+
+
+class Worker:
+    """Отвечает на вопросы по одному в отдельном потоке, чтобы бот не глох на время ответа."""
+
+    def __init__(self, client: httpx.Client, token: str, ask: Callable[..., Any], dialogs: Dialogs):
+        self.client, self.token, self.ask, self.dialogs = client, token, ask, dialogs
+        self.pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="agent")
+        self.last: Future | None = None
+
+    def submit(self, reply: Reply) -> None:
+        waiting = self.last is not None and not self.last.done()
+        if waiting:
+            self._busy(reply)
+        self.last = self.pool.submit(self._answer, reply, waiting)
+
+    def close(self, *, wait: bool) -> None:
+        self.pool.shutdown(wait=wait, cancel_futures=not wait)
+
+    def _busy(self, reply: Reply) -> None:
+        try:
+            _send(self.client, self.token, reply, BUSY)
+        except TelegramError as exc:
+            log.warning("Не удалось сообщить об очереди: %s", exc)
+
+    def _answer(self, reply: Reply, warned: bool) -> None:
+        from prime.agent.llm import AgentError
+
+        log.info("Вопрос агенту из чата %s", reply.chat_id)
+        charts: list = []
+        try:
+            try:
+                _call(self.client, self.token, "sendChatAction", data={"chat_id": reply.chat_id, "action": "typing"})
+            except TelegramError:
+                pass
+            history = self.dialogs.chain(reply.chat_id, reply.parent, reply.parent_text)
+            result = self.ask(reply.ask, history=history, on_busy=None if warned else lambda: self._busy(reply))
+            text, charts = result.text, result.charts
+            answered = True
+        except Exception as exc:
+            log.exception("Агент не ответил")
+            text = str(exc) if isinstance(exc, AgentError) else "Агент сейчас не может ответить, попробуйте позже."
+            answered = False
+        try:
+            sent = _send(self.client, self.token, reply, text)
+            if answered:
+                if history and reply.parent_text and len(history) == 1:
+                    # ответ на сводку или расследование: запоминаем и его, иначе цепочка оборвётся
+                    self.dialogs.add(reply.chat_id, reply.parent, None, *history[0])
+                self.dialogs.add(reply.chat_id, reply.reply_to, reply.parent, "user", reply.ask or "")
+                self.dialogs.add(reply.chat_id, sent, reply.reply_to, "assistant", text)
+            for chart in charts:
+                photo = send_photo(self.token, reply.chat_id, chart.png, chart.caption, reply_to=reply.reply_to,
+                                   client=self.client)
+                # на картинку тоже можно ответить вопросом
+                self.dialogs.add(reply.chat_id, photo, sent, "assistant", f"Диаграмма «{chart.title}». {chart.caption}")
+        except TelegramError as exc:
+            log.error("Ответ агента не отправлен: %s", exc)
 
 
 def run(
     *,
     token: str,
     allowed_chats: Callable[[], set[str]],
-    ask: Callable[[str], str],
+    ask: Callable[..., Any],
     state_path: Path = STATE_PATH,
     once: bool = False,
     client: httpx.Client | None = None,
@@ -214,6 +285,7 @@ def run(
     """Слушать Telegram, пока процесс не остановят. once=True: один getUpdates (для проверки)."""
     own = client is None
     client = client or httpx.Client(timeout=httpx.Timeout(POLL_TIMEOUT + 15, connect=10.0))
+    worker = Worker(client, token, ask, Dialogs(state_path.with_name("bot_dialogs.db")))
     try:
         me = _call(client, token, "getMe", data={})
         bot = BotIdentity(id=int(me["id"]), username=me.get("username", ""))
@@ -238,32 +310,21 @@ def run(
             for update in updates or []:
                 offset = int(update["update_id"]) + 1
                 try:
-                    _process(client, token, update, bot, allowed_chats(), ask)
+                    _process(client, token, update, bot, allowed_chats(), worker)
                 except Exception:  # одно сообщение не должно ронять бота
                     log.exception("Ошибка при обработке обновления %s", update.get("update_id"))
                 _save_offset(state_path, offset)
             if once:
                 return
     finally:
+        worker.close(wait=once)
         if own:
             client.close()
 
 
-def _process(client, token, update, bot, allowed, ask) -> None:
+def _process(client, token, update, bot, allowed, worker: Worker) -> None:
     for reply in handle_update(update, bot, allowed):
         if reply.ask is None:
             _send(client, token, reply, reply.text)
-            continue
-        log.info("Вопрос агенту из чата %s", reply.chat_id)
-        try:
-            _call(client, token, "sendChatAction", data={"chat_id": reply.chat_id, "action": "typing"})
-        except TelegramError:
-            pass
-        try:
-            text = ask(reply.ask)
-        except Exception as exc:
-            log.exception("Агент не ответил")
-            from prime.bot.agent import AgentError
-
-            text = str(exc) if isinstance(exc, AgentError) else "Агент сейчас не может ответить, попробуйте позже."
-        _send(client, token, reply, text)
+        else:
+            worker.submit(reply)

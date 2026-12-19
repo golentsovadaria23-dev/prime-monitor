@@ -11,7 +11,8 @@
   7. report    текст сводки и картинка каскада
   8. deliver   Telegram, консоль или файл
   9. save      результаты и отметка «день обработан» одной транзакцией
- 10. on_alert  хук по новым инцидентам: после записи, когда у инцидента есть id
+ 10. хуки      on_data_failure по новым сбоям данных и on_alert по новым инцидентам:
+               после записи, запускают агента-расследователя отдельным процессом
 
 Сами этапы живут в своих модулях (см. STAGES и docs/interfaces.md).
 Пока модуль этапа не написан, работает заглушка из этого файла, поэтому
@@ -26,7 +27,7 @@ import sqlite3
 import sys
 from collections.abc import Callable
 from dataclasses import dataclass, replace
-from datetime import date
+from datetime import date, timedelta
 from functools import partial
 from pathlib import Path
 from typing import Any
@@ -59,6 +60,8 @@ class RunOptions:
     telegram_chat_ids: tuple[str, ...] = ()  # сводка уходит в каждый чат
     schema: str = "prime"
     params: dict[str, dict[str, Any]] | None = None  # разделы этапов из config.toml
+    config_path: Path = Path("config.toml")  # его же получает процесс расследователя
+    log_dir: Path = Path("logs")
 
     def stage(self, name: str) -> dict[str, Any]:
         return dict((self.params or {}).get(name, {}))
@@ -141,8 +144,12 @@ def _stub_send_report(report: Report, *, token: str, chat_id) -> None:
     raise RuntimeError("Модуль notify/telegram.py ещё не написан: используйте --out stdout или --out file")
 
 
-def _stub_on_alert(incident: Incident, result: DayResult) -> None:
+def _stub_on_alert(incident: Incident, result: DayResult, *, params: dict) -> None:
     log.info("on_alert (заглушка): %s", incident.key)
+
+
+def _stub_on_data_failure(checks: list[CheckResult], result: DayResult, *, params: dict) -> None:
+    log.info("on_data_failure (заглушка): %s", [c.check_id for c in checks])
 
 
 # ---------------------------------------------------------------- реестр этапов
@@ -160,6 +167,7 @@ STAGES: dict[str, tuple[str, str, Callable]] = {
     "report": ("prime.report", "build_report", _stub_report),
     "send_report": ("prime.notify.telegram", "send_report", _stub_send_report),
     "on_alert": ("prime.notify.hooks", "on_alert", _stub_on_alert),
+    "on_data_failure": ("prime.notify.hooks", "on_data_failure", _stub_on_data_failure),
 }
 
 _resolved: dict[str, Callable] = {}
@@ -233,6 +241,10 @@ def run_day(
     )
 
     result.checks = list(stage("checks")(engine, report_date, schema=schema, params=options.stage("checks")))
+    for c in result.checks:
+        numbers = {k: v for k, v in c.details.items() if k not in ("status", "bad_days")}
+        log.log(logging.INFO if c.passed else logging.WARNING, "День %s: проверка %d «%s»: %s%s %s", report_date,
+                c.check_id, c.name, c.status, f", {c.message}" if c.message else "", numbers or "")
     if not result.day_trusted:
         log.warning("День %s недостоверен: бизнес-алёрты не запускаются", report_date)
 
@@ -260,8 +272,13 @@ def run_day(
     current_stage = "save_day"
     storage.save_day(store, result, run_id)
 
+    for i in result.incidents.opened:
+        log.warning("День %s: открыт инцидент %s (id %s): %s", report_date, i.key, i.id, i.reason)
+    for i in result.incidents.closed:
+        log.info("День %s: закрыт инцидент %s (id %s)", report_date, i.key, i.id)
     if options.send:
-        notify_incidents(result)
+        notify_data_failure(result, options, storage.failed_checks(store, report_date - timedelta(days=1)))
+        notify_incidents(result, options)
     log.info(
         "День %s: готово (проверок %d, метрик %d, аномалий %d, новых инцидентов %d)",
         report_date, len(result.checks), len(result.metrics),
@@ -295,7 +312,28 @@ def deliver(result: DayResult, options: RunOptions) -> None:
         raise ValueError(f"Неизвестный канал вывода: {options.out}")
 
 
-def notify_incidents(result: DayResult) -> None:
+def hook_params(options: RunOptions) -> dict[str, Any]:
+    return options.stage("investigator") | {
+        "out": options.out, "config_path": options.config_path, "log_dir": options.log_dir}
+
+
+def notify_data_failure(result: DayResult, options: RunOptions, failed_before: dict[int, str]) -> None:
+    """Хук on_data_failure, если упала проверка, которая в прошлом отчёте не падала.
+
+    failed_before: проваленные проверки отчёта за предыдущую дату. Серия дней с той же
+    проверкой даёт одно расследование, в первый день. Сбой хука день не роняет.
+    """
+    global current_stage
+    new = [c for c in result.checks if not c.passed and c.check_id not in failed_before]
+    if new:
+        try:
+            stage("on_data_failure")(new, result, params=hook_params(options))
+        except Exception:
+            log.exception("Хук on_data_failure за %s упал", result.report_date)
+    current_stage = None
+
+
+def notify_incidents(result: DayResult, options: RunOptions) -> None:
     """Хук on_alert по каждому новому инциденту.
 
     Вызывается после save_day: только тогда у инцидента есть id в data/prime.db,
@@ -305,7 +343,7 @@ def notify_incidents(result: DayResult) -> None:
     global current_stage
     for incident in result.incidents.opened:
         try:
-            stage("on_alert")(incident, result)
+            stage("on_alert")(incident, result, params=hook_params(options))
         except Exception:
             log.exception("Хук on_alert по инциденту %s (id %s) упал", incident.key, incident.id)
     current_stage = None

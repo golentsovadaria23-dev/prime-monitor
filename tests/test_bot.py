@@ -7,6 +7,7 @@ import httpx
 import pytest
 
 from prime import report as rep
+from prime.agent.tools import Toolbox, check_prime
 from prime.bot import agent, listener
 from prime.bot.listener import BotIdentity, handle_update
 from prime.notify import telegram
@@ -175,7 +176,7 @@ def test_private_chat_without_mention():
 def test_listener_once_answers_and_saves_offset(tmp_path):
     fake = FakeTelegram(updates=[added(), mention("выручка?")])
     fake.updates[1]["update_id"] = 2
-    listener.run(token=TOKEN, allowed_chats=lambda: {str(GROUP)}, ask=lambda q: f"ответ на {q}",
+    listener.run(token=TOKEN, allowed_chats=lambda: {str(GROUP)}, ask=lambda q, **k: agent.Answer(f"ответ на {q}"),
                  state_path=tmp_path / "state.json", once=True, client=fake.client())
     texts = [b.get("text") for m, b in fake.calls if m == "sendMessage"]
     assert "уже подключён" in texts[0]
@@ -197,19 +198,25 @@ def db(tmp_path):
     return path
 
 
-def test_run_sql_reads(db):
-    out = agent.run_sql_text(db, "select name, value from metrics_daily")
-    assert "revenue | 1234567.0" in out
-    assert "metrics_daily (1 строк)" in agent.list_tables_text(db)
+def test_query_monitor_reads(db):
+    out = Toolbox(engine=None, db_path=db).query_monitor("select name, value from metrics_daily")
+    assert "revenue | 1234567.00" in out
 
 
-def test_run_sql_is_read_only(db):
-    assert agent.run_sql_text(db, "delete from metrics_daily").startswith("Ошибка")
-    assert agent.run_sql_text(db, "select 1; delete from metrics_daily").startswith("Ошибка")
+def test_query_monitor_is_read_only(db):
+    tools = Toolbox(engine=None, db_path=db)
+    assert tools.query_monitor("delete from metrics_daily").startswith("Ошибка")
+    assert tools.query_monitor("select 1; delete from metrics_daily").startswith("Ошибка")
     # даже если запрос прошёл фильтр, база открыта на чтение
-    out = agent.run_sql_text(db, "with x as (select 1) insert into metrics_daily select * from metrics_daily")
+    out = tools.query_monitor("with x as (select 1) insert into metrics_daily select * from metrics_daily")
     assert "Ошибка" in out
-    assert "1234567" in agent.run_sql_text(db, "select value from metrics_daily")
+    assert "1234567" in tools.query_monitor("select value from metrics_daily")
+
+
+def test_prime_query_filter():
+    assert check_prime("select count(*) from prime.payments") is None
+    assert "не относится" in check_prime("select * from prime.assignments")
+    assert check_prime("update prime.payments set amount = 0").startswith("Ошибка")
 
 
 def test_answer_not_configured():
@@ -229,7 +236,7 @@ class FakeLLM:
         if len(self.requests) == 1:
             msg = {"role": "assistant", "content": "", "tool_calls": [{
                 "id": "c1", "type": "function",
-                "function": {"name": "run_sql", "arguments": json.dumps({"query": "select value from metrics_daily"})}}]}
+                "function": {"name": "query_monitor", "arguments": json.dumps({"query": "select value from metrics_daily"})}}]}
         else:
             tool = body["messages"][-1]
             assert tool["role"] == "tool" and "1234567" in tool["content"]
@@ -242,9 +249,9 @@ def test_answer_uses_tools(db):
     llm = agent.LLMSettings(base_url="http://llm.local/v1", model="qwen3:8b")
     text = agent.answer("выручка 24.08?", db_path=db, llm=llm,
                         client=httpx.Client(transport=httpx.MockTransport(fake)))
-    assert text == "Выручка за 23.08: 1 234 567 ₽"
+    assert text.text == "Выручка за 23.08: 1 234 567 ₽"
     assert fake.requests[0]["model"] == "qwen3:8b"
-    assert {t["function"]["name"] for t in fake.requests[0]["tools"]} == {"list_tables", "run_sql"}
+    assert {t["function"]["name"] for t in fake.requests[0]["tools"]} >= {"query_prime", "query_monitor", "make_chart"}
 
 
 def test_answer_when_model_down(db):

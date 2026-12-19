@@ -103,6 +103,8 @@ def cmd_report(args: argparse.Namespace, cfg: Config, secrets: Secrets) -> int:
         telegram_chat_ids=merge_chat_ids(secrets.telegram_chat_ids, cfg.telegram_chat_ids),
         schema=cfg.schema,
         params=cfg.stages,
+        config_path=args.config,
+        log_dir=cfg.log_dir,
     )
     mode: str | None = None
     current: date | None = None
@@ -175,12 +177,13 @@ def cmd_bot(args: argparse.Namespace, cfg: Config, secrets: Secrets) -> int:
     from prime.bot import agent, listener
 
     token = secrets.require_telegram()
-    llm = agent.LLMSettings(base_url=secrets.llm_base_url, model=secrets.llm_model, api_key=secrets.llm_api_key)
-    if not llm.base_url or not llm.model:
+    llm = secrets.llm()
+    if not llm.configured:
         log.warning("LLM_BASE_URL или LLM_MODEL не заданы: бот будет здороваться, но агент отвечать не сможет")
     else:
         log.info("Агент: модель %s на %s", llm.model, llm.base_url)
-    ask = partial(agent.answer, db_path=cfg.db_path, llm=llm)
+    ask = partial(agent.answer, db_path=cfg.db_path, llm=llm, engine=_engine(secrets), schema=cfg.schema,
+                  params=cfg.stages, log_dir=cfg.log_dir)
     try:
         listener.run(
             token=token,
