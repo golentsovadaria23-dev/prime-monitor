@@ -37,7 +37,7 @@ class DayContext:
 class CheckResult:
     """Результат одной проверки качества данных.
 
-    check_id: номер проверки (1-9, docs/monitoring/data_quality.md).
+    check_id: номер проверки (1-10, docs/monitoring/data_quality.md).
     day_level=True для проверок 1-3: провал любой из них делает день
     недостоверным, и бизнес-алёрты за этот день не запускаются.
     metrics: имена метрик, которым нельзя доверять при провале (для 4-9).
@@ -56,6 +56,10 @@ class CheckResult:
         """fail, pass, warning или skipped. Последние два лежат в details["status"]
         и проверку не проваливают: см. prime/checks.py."""
         return "fail" if not self.passed else str(self.details.get("status", "pass"))
+
+
+# Группы подписок: была успешная оплата; пробная без оплат; не пробная без оплат.
+PAYERS = ("платящие", "пробные", "без оплаты")
 
 
 @dataclass(frozen=True)
@@ -172,6 +176,9 @@ class DayResult:
     # alerts.rules.evaluate). Инцидент закрывается только по проверенному правилу.
     # None: правила не сообщили, что проверяли, и закрывается всё без срабатывания.
     rules_checked: frozenset[str] | None = None
+    # Метрики, правила по которым пропущены из-за короткой истории (тоже заполняет evaluate).
+    # Сводка пишет о них прямо, чтобы «не проверяли» не читалось как «всё в норме».
+    rules_no_history: tuple[str, ...] = ()
     incidents: IncidentUpdate = field(default_factory=IncidentUpdate)
     report: Report | None = None
 

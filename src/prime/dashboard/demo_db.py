@@ -1,7 +1,6 @@
-"""Тестовая база для дашборда, пока настоящий конвейер не наполнил data/prime.db.
+"""Демонстрационная база: дашборд можно посмотреть без доступа к ПРАЙМ.
 
-Схема берётся из prime.storage, если модуль уже есть, иначе из копии ниже
-(она повторяет storage.SCHEMA). Значения выдуманные, но правдоподобные:
+Схема берётся из prime.storage. Значения выдуманные, но правдоподобные:
 недельная сезонность, пара провалов проверок и несколько инцидентов.
 
     uv run python -m prime.dashboard.demo_db                      # data/prime-demo.db
@@ -17,43 +16,7 @@ import sqlite3
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 
-try:
-    from prime.storage import SCHEMA  # type: ignore[import-not-found]
-except ImportError:
-    SCHEMA = """
-create table if not exists external (
-    source text not null, day text not null, payload text not null, fetched_at text not null,
-    primary key (source, day)
-);
-create table if not exists metrics_daily (
-    report_date text not null, name text not null,
-    window text not null check (window in ('day', '7d')),
-    dims text not null default '{}', value real,
-    primary key (report_date, name, window, dims)
-);
-create table if not exists check_results (
-    report_date text not null, check_id integer not null, name text not null,
-    passed integer not null, day_level integer not null,
-    message text not null default '', details text not null default '{}',
-    metrics text not null default '[]',
-    primary key (report_date, check_id)
-);
-create table if not exists incidents (
-    id integer primary key, key text not null, metric text not null,
-    opened_on text not null, closed_on text,
-    status text not null check (status in ('open', 'closed')),
-    reason text not null default ''
-);
-create table if not exists runs (
-    id integer primary key, report_date text, mode text not null,
-    started_at text not null, finished_at text,
-    status text not null default 'running', error text
-);
-create table if not exists processed_days (
-    report_date text primary key, processed_at text not null,
-    run_id integer references runs (id), day_trusted integer not null
-);
-"""
+from prime.storage import SCHEMA
 
 CHECKS = [
     (1, "Даты по календарю", True, ()),
@@ -116,6 +79,12 @@ def _dashboard_rows(d: date, m: dict[str, float], history: list[dict[str, float]
     for band, share in zip(LIFETIME, life_share):
         add("cancels", "day", m["cancels"] * share, {"lifetime": band})
         add("cancels", "7d", c7 * share, {"lifetime": band})
+    for payer, share in (("платящие", 0.985), ("пробные", 0.012), ("без оплаты", 0.003)):
+        gone = 0.97 if payer == "платящие" else 0.025 if payer == "пробные" else 0.005
+        add("active_subs", "day", m["active_subs"] * share, {"payer": payer})
+        add("cancels", "day", m["cancels"] * gone, {"payer": payer})
+        add("cancels", "7d", c7 * gone, {"payer": payer})
+        add("churn_7d", "7d", c7 * gone / (week[0]["active_subs"] * share), {"payer": payer})
     ch_share = dict(CHANNELS)
     if spike:
         ch_share = {ch: (0.7 if ch == "partner_telecom" else v * 0.3 / 0.8) for ch, v in CHANNELS.items()}
@@ -287,6 +256,8 @@ def build(out: Path, start: date, end: date, seed: int = 7) -> Path:
             ("cbr_key_rate", d.isoformat(), json.dumps({"value": rate}), started.isoformat()),
         )
         dtype = "выходной" if data_day.weekday() >= 5 else "рабочий"
+        if (data_day.month, data_day.day) in {(2, 23), (3, 8), (5, 1), (5, 9), (6, 12)}:
+            dtype = "праздник"
         conn.execute(
             "insert into external values (?, ?, ?, ?)",
             ("calendar", data_day.isoformat(), json.dumps({"day_type": dtype}, ensure_ascii=False), started.isoformat()),

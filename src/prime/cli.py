@@ -84,19 +84,11 @@ def _dates(args: argparse.Namespace, cfg: Config, store) -> tuple[str, list[date
 
 
 def _engine(secrets: Secrets) -> Any:
-    """Подключение к ПРАЙМ. Если строки подключения нет, этапы на заглушках
-    всё равно отработают, а настоящие упадут с понятной ошибкой."""
+    """Подключение к ПРАЙМ. Без строки подключения возвращает None: первый же
+    запрос к базе упадёт с понятной ошибкой «задайте PRIME_DSN в .env»."""
     if not secrets.prime_dsn:
         log.warning("PRIME_DSN не задан: этапы, которым нужна база, не смогут работать")
         return None
-    try:
-        from prime.db import get_engine  # модуль 3.2, пишется отдельно
-    except ModuleNotFoundError as exc:
-        if exc.name != "prime.db":
-            raise
-        from sqlalchemy import create_engine
-
-        return create_engine(secrets.prime_dsn, pool_pre_ping=True)
     from prime.db import get_sources
 
     return get_sources(secrets.prime_dsn, secrets.clickhouse)

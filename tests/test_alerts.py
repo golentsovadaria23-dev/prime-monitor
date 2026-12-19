@@ -201,6 +201,17 @@ def test_evaluate_reports_checked_rules():
     assert result.rules_checked == frozenset()
 
 
+def test_evaluate_reports_rules_without_history():
+    d = date(2026, 8, 24)
+    result = DayResult(d, checks=trusted_checks(), metrics=day_metrics(d))
+    assert rules.evaluate(result, history=lambda *a, **kw: [], params={}) == []
+    assert result.rules_checked == frozenset()
+    assert result.rules_no_history == tuple(r.metric for r in rules.RULES)
+
+    rules.evaluate(result, history=fake_history(build_history(d)), params={})
+    assert result.rules_no_history == ()
+
+
 def test_same_key_twice_in_one_day_is_one_incident():
     up = incidents.update_incidents([], [anomaly(), anomaly()], date(2026, 8, 23), params={})
     assert len(up.opened) == 1

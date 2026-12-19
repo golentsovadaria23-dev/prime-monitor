@@ -15,8 +15,6 @@
                после записи, запускают агента-расследователя отдельным процессом
 
 Сами этапы живут в своих модулях (см. STAGES и docs/interfaces.md).
-Пока модуль этапа не написан, работает заглушка из этого файла, поэтому
-цепочка запускается целиком с первого дня разработки.
 """
 
 from __future__ import annotations
@@ -26,25 +24,14 @@ import logging
 import sqlite3
 import sys
 from collections.abc import Callable
-from dataclasses import dataclass, replace
+from dataclasses import dataclass
 from datetime import date, timedelta
 from functools import partial
 from pathlib import Path
 from typing import Any
 
 from prime import quality, storage
-from prime.types import (
-    Anomaly,
-    CheckResult,
-    DayContext,
-    DayResult,
-    FactorResult,
-    Incident,
-    IncidentUpdate,
-    KeyRate,
-    MetricValue,
-    Report,
-)
+from prime.types import DayContext, DayResult
 
 log = logging.getLogger(__name__)
 
@@ -68,107 +55,22 @@ class RunOptions:
         return dict((self.params or {}).get(name, {}))
 
 
-# ---------------------------------------------------------------- заглушки
-
-
-def _stub_key_rate(day: date, *, store: sqlite3.Connection | None = None) -> KeyRate | None:
-    return None
-
-
-def _stub_day_type(day: date, *, store: sqlite3.Connection | None = None) -> str | None:
-    return None
-
-
-def _stub_checks(engine, report_date: date, *, schema: str, params: dict) -> list[CheckResult]:
-    return []
-
-
-def _stub_metrics(engine, report_date: date, *, schema: str, params: dict) -> list[MetricValue]:
-    return []
-
-
-def _stub_factor(engine, report_date: date, *, schema: str, params: dict) -> FactorResult | None:
-    return None
-
-
-def _stub_rules(result: DayResult, *, history: Callable, params: dict) -> list[Anomaly]:
-    return []
-
-
-def _stub_incidents(
-    open_incidents: list[Incident],
-    anomalies: list[Anomaly],
-    report_date: date,
-    *,
-    params: dict,
-    day_trusted: bool = True,
-    checked=None,
-) -> IncidentUpdate:
-    """Простейшая логика: новое событие открывает инцидент, пропавшее закрывает.
-    В недостоверный день ничего не закрываем: правила не запускались. Если задан
-    checked, закрываем только инциденты проверенных правил."""
-    by_key = {i.key: i for i in open_incidents}
-    if not day_trusted:
-        return IncidentUpdate(still_open=list(open_incidents))
-    fired = {a.key: a for a in anomalies}
-    opened = [
-        Incident(key=a.key, metric=a.metric, opened_on=report_date, reason=a.message)
-        for k, a in fired.items() if k not in by_key
-    ]
-    done = None if checked is None else set(checked)
-    gone = {k for k in by_key if k not in fired and (done is None or k in done)}
-    closed = [replace(i, status="closed", closed_on=report_date) for k, i in by_key.items() if k in gone]
-    still = [i for k, i in by_key.items() if k not in gone]
-    return IncidentUpdate(opened=opened, closed=closed, still_open=still)
-
-
-def _stub_report(result: DayResult, *, params: dict) -> Report:
-    lines = [f"ПРАЙМ: отчёт за {result.report_date:%d.%m.%Y} (данные за {result.data_day:%d.%m.%Y})"]
-    ctx = result.context
-    lines.append(f"Тип дня: {ctx.day_type or 'нет данных'}")
-    if ctx.key_rate:
-        lines.append(f"Ключевая ставка: {ctx.key_rate.value:g}% с {ctx.key_rate.changed_on:%d.%m.%Y}")
-    if not result.day_trusted:
-        failed = ", ".join(c.name for c in result.checks if c.day_level and not c.passed)
-        lines.append(f"⚠ Данные за день недостоверны ({failed}), бизнес-алёрты не запускались")
-    for m in result.metrics:
-        if not m.dims:
-            lines.append(f"{m.name} [{m.window}]: {m.value}")
-    for a in result.anomalies:
-        lines.append(f"⚠ {a.message}")
-    if len(lines) == 2 and result.day_trusted:
-        lines.append("(этапы ещё не подключены: работают заглушки)")
-    return Report(text="\n".join(lines))
-
-
-def _stub_send_report(report: Report, *, token: str, chat_id) -> None:
-    raise RuntimeError("Модуль notify/telegram.py ещё не написан: используйте --out stdout или --out file")
-
-
-def _stub_on_alert(incident: Incident, result: DayResult, *, params: dict) -> None:
-    log.info("on_alert (заглушка): %s", incident.key)
-
-
-def _stub_on_data_failure(checks: list[CheckResult], result: DayResult, *, params: dict) -> None:
-    log.info("on_data_failure (заглушка): %s", [c.check_id for c in checks])
-
-
 # ---------------------------------------------------------------- реестр этапов
 
-# имя этапа -> (модуль, функция, заглушка). Владельцы модулей пишут функцию
-# с этим именем и подписью заглушки; pipeline подхватит её сам.
-STAGES: dict[str, tuple[str, str, Callable]] = {
-    "key_rate": ("prime.external", "get_key_rate", _stub_key_rate),
-    "day_type": ("prime.external", "get_day_type", _stub_day_type),
-    "checks": ("prime.checks", "run_checks", _stub_checks),
-    "metrics": ("prime.analytics.metrics", "compute_metrics", _stub_metrics),
-    "factor": ("prime.analytics.factor", "factor_analysis", _stub_factor),
-    "rules": ("prime.alerts.rules", "evaluate", _stub_rules),
-    "incidents": ("prime.alerts.incidents", "update_incidents", _stub_incidents),
-    "report": ("prime.report", "build_report", _stub_report),
-    "send_report": ("prime.notify.telegram", "send_report", _stub_send_report),
-    "on_alert": ("prime.notify.hooks", "on_alert", _stub_on_alert),
-    "on_data_failure": ("prime.notify.hooks", "on_data_failure", _stub_on_data_failure),
+# имя этапа -> (модуль, функция). Подписи функций описаны в docs/interfaces.md,
+# их сверяет tests/test_interfaces.py.
+STAGES: dict[str, tuple[str, str]] = {
+    "key_rate": ("prime.external", "get_key_rate"),
+    "day_type": ("prime.external", "get_day_type"),
+    "checks": ("prime.checks", "run_checks"),
+    "metrics": ("prime.analytics.metrics", "compute_metrics"),
+    "factor": ("prime.analytics.factor", "factor_analysis"),
+    "rules": ("prime.alerts.rules", "evaluate"),
+    "incidents": ("prime.alerts.incidents", "update_incidents"),
+    "report": ("prime.report", "build_report"),
+    "send_report": ("prime.notify.telegram", "send_report"),
+    "on_alert": ("prime.notify.hooks", "on_alert"),
+    "on_data_failure": ("prime.notify.hooks", "on_data_failure"),
 }
 
 _resolved: dict[str, Callable] = {}
@@ -179,7 +81,7 @@ current_stage: str | None = None
 
 
 def stage(name: str) -> Callable:
-    """Реализация этапа (или заглушка), которая при вызове отмечает current_stage."""
+    """Функция этапа, которая при вызове отмечает current_stage."""
     func = _resolve(name)
 
     def call(*args: Any, **kwargs: Any) -> Any:
@@ -191,26 +93,11 @@ def stage(name: str) -> Callable:
 
 
 def _resolve(name: str) -> Callable:
-    """Найти реализацию этапа; если модуля или функции ещё нет, вернуть заглушку."""
-    if name in _resolved:
-        return _resolved[name]
-    module_name, func_name, stub = STAGES[name]
-    func = stub
-    try:
-        module = importlib.import_module(module_name)
-    except ModuleNotFoundError as exc:
-        # Заглушка только если не найден сам модуль этапа. Если внутри
-        # модуля не нашлась библиотека, это настоящая ошибка.
-        if exc.name is None or not module_name.startswith(exc.name):
-            raise
-        log.debug("Этап %s: модуля %s нет, работает заглушка", name, module_name)
-    else:
-        if hasattr(module, func_name):
-            func = getattr(module, func_name)
-        else:
-            log.warning("Этап %s: в %s нет функции %s, работает заглушка", name, module_name, func_name)
-    _resolved[name] = func
-    return func
+    """Функция этапа. Модуль импортируется при первом вызове и запоминается."""
+    if name not in _resolved:
+        module_name, func_name = STAGES[name]
+        _resolved[name] = getattr(importlib.import_module(module_name), func_name)
+    return _resolved[name]
 
 
 # ---------------------------------------------------------------- один день

@@ -288,8 +288,8 @@ def _run(store, monkeypatch, tmp_path, day, failed, **kw):
     calls = []
     checks = [CheckResult(i, f"проверка {i}", i not in failed, i <= 3) for i in range(1, 10)]
     monkeypatch.setitem(pipeline._resolved, "checks", lambda *a, **k: checks)
-    for name, stub in (("metrics", []), ("factor", None), ("key_rate", None), ("day_type", None), ("rules", [])):
-        monkeypatch.setitem(pipeline._resolved, name, lambda *a, _r=stub, **k: _r)
+    for name, value in (("metrics", []), ("factor", None), ("key_rate", None), ("day_type", None), ("rules", [])):
+        monkeypatch.setitem(pipeline._resolved, name, lambda *a, _r=value, **k: _r)
     monkeypatch.setitem(pipeline._resolved, "on_data_failure",
                         lambda new, res, **k: calls.append([c.check_id for c in new]))
     options = pipeline.RunOptions(**({"out": "file", "out_dir": tmp_path} | kw))

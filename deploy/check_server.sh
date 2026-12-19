@@ -4,7 +4,7 @@
 #   deploy/check_server.sh            все проверки
 #   deploy/check_server.sh --quick    без тестов кода и без запроса к базе ПРАЙМ
 #
-# Каждая строка: OK, WARN (работает, но стоит доделать) или FAIL (не работает).
+# Каждая строка: OK, WARN (работает, но есть замечание) или FAIL (не работает).
 # Значения секретов не печатаются.
 
 set -u
@@ -88,7 +88,7 @@ else
     [ "$(systemctl is-enabled caddy 2>/dev/null)" = "enabled" ] && ok "caddy стартует при загрузке" || warn "caddy не включена при загрузке"
     domain="$(env_val PRIME_DOMAIN)"; sub="$(env_val PRIME_SUBDOMAIN)"; host="${sub:-prime}.$domain"
     if [ -z "$(env_val PRIME_DASHBOARD_PASSWORD)" ]; then
-        warn "пароля дашборда нет: Caddy отдаёт заглушку 503, дашборд наружу закрыт"
+        warn "пароля дашборда нет: Caddy отвечает 503, дашборд наружу закрыт"
     elif [ -z "$domain" ]; then
         warn "PRIME_DOMAIN пуст: только http в домашней сети, из интернета не открыть"
         hc="$(curl -s -o /dev/null -w '%{http_code}' -m 10 http://127.0.0.1/_stcore/health)"

@@ -20,14 +20,15 @@ WEEK = {"start": START, "end": END}
 @pytest.fixture
 def conn():
     with create_engine("sqlite://").connect() as c:
-        c.execute(text("create table subscriptions (subscription_id, owner_client_id, tariff_id, started_at, ended_at)"))
+        c.execute(text("create table subscriptions (subscription_id, owner_client_id, tariff_id, started_at, ended_at, is_trial)"))
         c.execute(text("create table payments (subscription_id, amount, status, payment_method, paid_at)"))
         c.execute(text("create table clients (client_id, acquisition_channel, registered_at)"))
         yield c
 
 
-def add_sub(conn, sid, started_at, ended_at=None):
-    conn.execute(text("insert into subscriptions values (:i, 1, 1, :s, :e)"), {"i": sid, "s": started_at, "e": ended_at})
+def add_sub(conn, sid, started_at, ended_at=None, trial=False):
+    conn.execute(text("insert into subscriptions values (:i, 1, 1, :s, :e, :t)"),
+                 {"i": sid, "s": started_at, "e": ended_at, "t": trial})
 
 
 def add_payment(conn, sid, paid_at, status="success", amount=299):
@@ -37,6 +38,22 @@ def add_payment(conn, sid, paid_at, status="success", amount=299):
 
 def paid_subs(conn) -> int:
     return fetch_one(conn, "dash_paid_subs", WEEK, "main")["paid_subs"]
+
+
+def test_payer_groups_use_first_success_not_trial_flag(conn):
+    add_sub(conn, 1, at(1), trial=True)              # пробная, уже заплатила
+    add_payment(conn, 1, at(10))
+    add_sub(conn, 2, at(1), trial=True)              # пробная, списание не прошло
+    add_payment(conn, 2, at(10), status="failed")
+    add_sub(conn, 3, at(1))                          # не пробная, оплатит после END
+    add_payment(conn, 3, at(25))
+    add_sub(conn, 4, at(1), at(20), trial=True)      # ушла в пробный период
+    add_sub(conn, 5, at(1), at(21), trial=True)      # заплатила и ушла
+    add_payment(conn, 5, at(20))
+    active = {r["payer"]: r["n"] for r in fetch_all(conn, "subs_active_by_payer", {"at": END}, "main")}
+    gone = {r["payer"]: r["n"] for r in fetch_all(conn, "subs_cancels_by_payer", WEEK, "main")}
+    assert active == {"платящие": 1, "пробные": 1, "без оплаты": 1}
+    assert gone == {"платящие": 1, "пробные": 1}
 
 
 @pytest.mark.parametrize("ended_at, expected", [

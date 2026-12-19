@@ -8,7 +8,8 @@ docs/monitoring/data_quality.md.
 показывает предупреждение о данных, а платёжные метрики, в окно которых
 попал такой день, не публикуются (quality.py). Проверки 4-9 решают, можно
 ли доверять конкретным цифрам: в CheckResult.metrics перечисляются метрики
-под вопросом.
+под вопросом. Проверка 10 смотрит на сессии service_usage и даёт только
+warning: по ним считается один разрез отмен, его и убирает quality.py.
 
 Статусы (CheckResult.status): fail, pass, а также warning и skipped. Два
 последних не проваливают проверку (passed=True): warning это странность,
@@ -45,6 +46,7 @@ DEFAULTS: dict[str, Any] = {
     "duplicate_window_minutes": 60,
     "duplicate_max_share": 0.01,
     "revenue_tolerance": 0.01,
+    "usage_min_ratio": 0.5,
 }
 
 # На сколько дней назад ищем недостоверные дни: столько смотрит факторный
@@ -66,6 +68,7 @@ NAMES = {
     7: "Выручка сходится с источником",
     8: "Нет дублей payment_id",
     9: "Связи между таблицами целы",
+    10: "Сессии сервисов за день есть",
 }
 
 Hours = Mapping[date, list[int]]  # день -> 24 числа платежей по часам UTC
@@ -189,7 +192,7 @@ def load_hours(engine: Any, report_date: date, *, schema: str, params: dict) -> 
     return out
 
 
-# ---------------------------------------------------------------- проверки цифр (4-9)
+# ---------------------------------------------------------------- проверки цифр (4-10)
 
 
 def _day_window(report_date: date) -> dict[str, Any]:
@@ -221,8 +224,7 @@ def check_tariff_intervals(engine: Any, report_date: date, *, schema: str, param
     """5. В отчётный день у тарифа одна цена.
 
     Пересечение даёт warning, а не fail: наши метрики берут суммы из payments
-    и к ценам по датам не присоединяются, поэтому выручка не двоится. Если
-    появится метрика с таким соединением, проверку нужно сделать строгой.
+    и к ценам по датам не присоединяются, поэтому выручка не двоится.
     Пересечение длится месяцами, поэтому details["ongoing"] отмечает, что у тарифа
     оно было и накануне: сообщение уходит один раз, в первый день.
     """
@@ -300,9 +302,41 @@ def check_links(engine: Any, report_date: date, *, schema: str, params: dict) ->
     })
 
 
+def check_usage_present(engine: Any, report_date: date, *, schema: str, params: dict) -> CheckResult:
+    """10. За день есть сессии service_usage, и их не аномально мало.
+
+    Проверки 1-3 смотрят только на payments. По сессиям считается один разрез:
+    отмены по минутам использования за 30 дней до отмены. Без сессий ушедшие
+    клиенты выглядели бы не пользовавшимися сервисом. Остальным метрикам сессии
+    не нужны, поэтому это warning: день достоверен, а разрез из
+    details["blocked_dim"] quality.py заменяет на NULL.
+    """
+    p = {**DEFAULTS, **params}
+    day = report_date - timedelta(days=1)
+    start = p.get("history_start")
+    if start and day < start:
+        return _result(10, "skipped", "день раньше начала истории")
+    weeks = int(p["norm_weeks"])
+    window = {"start": utc_midnight(day - timedelta(days=7 * weeks)), "end": utc_midnight(report_date)}
+    counts = {r["day"]: int(r["n"]) for r in fetch_all(engine, "check_usage", window, schema)}
+    n = counts.get(day, 0)
+    if n == 0:
+        return _result(10, "warning", "за день нет ни одной сессии, отмены по использованию не публикуются",
+                       rows=0, blocked_dim="usage")
+    past = [c for i in range(1, weeks + 1) if (c := counts.get(day - timedelta(days=7 * i)))]
+    if len(past) < int(p["min_points"]):
+        return _result(10, "skipped", "мало истории для сравнения", rows=n, points=len(past))
+    norm = median(past)
+    if n < float(p["usage_min_ratio"]) * norm:
+        return _result(10, "warning", f"{n} сессий при обычных {norm:.0f} ({(n / norm - 1) * 100:+.0f}%), "
+                       "отмены по использованию не публикуются", rows=n, norm=norm, blocked_dim="usage")
+    return _result(10, "pass", rows=n, norm=norm)
+
+
 VALUE_CHECKS = (
     check_values, check_tariff_intervals, check_duplicate_charges,
     check_revenue_reconciles, check_duplicate_ids, check_links,
+    check_usage_present,
 )
 
 

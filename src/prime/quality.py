@@ -9,6 +9,10 @@ check_results (details.bad_days первой проверки) и в сводк�
 есть. Если же в недостоверный день нет и ни одной новой подписки, поток
 подписок тоже не подтверждён, и дневные new_subs, cancels, net_growth
 не публикуются.
+
+Отдельно проверка 10: если за день нет сессий service_usage, в NULL уходит
+разрез отмен по использованию. Его строки остаются, чтобы дашборд отличал
+«не публикуем» от «не считали». Итог отмен и другие разрезы не меняются.
 """
 
 from __future__ import annotations
@@ -33,8 +37,16 @@ def bad_days(checks: list[CheckResult]) -> list[date]:
     return []
 
 
+def block_dims(result: DayResult) -> None:
+    """NULL в разрезах, для которых проверка не нашла исходных данных (details["blocked_dim"])."""
+    dims = {c.details["blocked_dim"] for c in result.checks if c.details.get("blocked_dim")}
+    if dims:
+        result.metrics = [replace(m, value=None) if dims & set(m.dims) else m for m in result.metrics]
+
+
 def block_untrusted(result: DayResult, *, recovery_days: int = 3) -> None:
     """Убрать из result цифры, в окно которых попал недостоверный день."""
+    block_dims(result)
     bad = bad_days(result.checks)
     if not bad:
         return

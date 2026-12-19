@@ -1,4 +1,4 @@
-"""Журнал автоматических запусков за последние N дней (для защиты).
+"""Журнал автоматических запусков за последние N дней.
 
     uv run python deploy/show_runs.py            # 7 дней
     uv run python deploy/show_runs.py --days 14
