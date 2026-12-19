@@ -8,12 +8,15 @@
 from __future__ import annotations
 
 import io
+import textwrap
 from dataclasses import dataclass
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 from decimal import Decimal
+from itertools import pairwise
 from typing import Any
 
 KINDS = ("line", "bar", "barh")
+MIN_CAPTION = 60  # короче не бывает пояснения, как читать диаграмму
 MAX_POINTS = 400
 MAX_BARS = 40
 # порядок цветов фиксирован; после шестого ряда остальные складываются в «прочее»
@@ -31,6 +34,7 @@ class Chart:
     png: bytes
     title: str
     caption: str
+    missing: tuple[date, ...] = ()  # дни без строк, добавленные на ось
 
 
 def _num(v: Any, col: str) -> float | None:
@@ -60,13 +64,53 @@ def fmt(v: float) -> str:
     a = abs(v)
     if a >= 1e6:
         s = f"{v / 1e6:.1f} млн"
-    elif a >= 1e4:
+    elif a >= 1e5:
         s = f"{v / 1e3:.0f} тыс."
     elif a >= 100 or v == int(v):
         s = f"{v:,.0f}".replace(",", " ")
     else:
         s = f"{v:.3g}"
     return s.replace(".", ",") if "тыс" not in s else s
+
+
+def _day(v: Any) -> date | None:
+    """Сутки, если значение это дата или полночь."""
+    if isinstance(v, datetime):
+        return v.date() if (v.hour, v.minute, v.second) == (0, 0, 0) else None
+    if isinstance(v, str) and len(v) == 10:
+        try:
+            return date.fromisoformat(v)
+        except ValueError:
+            return None
+    return v if isinstance(v, date) else None
+
+
+def fill_days(cols: list[str], rows: list[tuple], x: str, y: list[str], series: str | None, until: date | None = None):
+    """Вернуть на ось дни, которых нет в ответе базы.
+
+    GROUP BY не выдаёт сутки без строк, и день сбоя на диаграмме пропадает. Счётчик
+    за такой день равен нулю, про суммы и доли это утверждать нельзя: там пропуск.
+    until: сутки сбоя, до которых ось нужно довести, если данные кончились раньше.
+    """
+    if x not in cols or any(c not in cols for c in y) or (series and series not in cols):
+        return rows, []
+    ix = cols.index(x)
+    by_day = {_day(r[ix]) for r in rows}
+    if None in by_day or len(by_day) < 3:
+        return rows, []
+    first, last = min(by_day), max(by_day)
+    if min((b - a).days for a, b in pairwise(sorted(by_day))) != 1:
+        return rows, []  # недели или месяцы
+    if until and 0 < (until - last).days <= 31:
+        last = until
+    missing = [d for i in range((last - first).days + 1) if (d := first + timedelta(days=i)) not in by_day]
+    if not missing or len(missing) > 2 * len(by_day):
+        return rows, []
+    counts = {c: all(isinstance(r[cols.index(c)], int) for r in rows) for c in y}
+    names = list(dict.fromkeys(r[cols.index(series)] for r in rows)) if series else [None]
+    blank = [tuple(d if c == x else name if c == series else 0 if counts.get(c) else None for c in cols)
+             for d in missing for name in names]
+    return sorted([*rows, *blank], key=lambda r: _day(r[ix])), missing
 
 
 def _series(cols: list[str], rows: list[tuple], x: str, y: list[str], series: str | None):
@@ -109,8 +153,8 @@ def _fold(data: dict[str, list[float | None]]) -> dict[str, list[float | None]]:
 
 def render(
     cols: list[str], rows: list[tuple], *, kind: str, x: str, y: list[str],
-    series: str | None = None, title: str, caption: str, x_label: str = "", y_label: str = "",
-    mark_x: str | None = None,
+    series: str | None = None, title: str, caption: str, value_label: str = "",
+    mark_x: str | None = None, until: date | None = None,
 ) -> Chart:
     import matplotlib
 
@@ -122,8 +166,16 @@ def render(
         raise ChartError(f"вид диаграммы должен быть одним из: {', '.join(KINDS)}")
     if not title.strip() or not caption.strip():
         raise ChartError("нужны title и caption с пояснением, как читать диаграмму")
+    if len(caption.strip()) < MIN_CAPTION:
+        raise ChartError("caption слишком короткий: напишите, что по осям, куда смотреть и что это значит")
     if not rows:
         raise ChartError("запрос вернул пустой результат, рисовать нечего")
+    if series in cols and kind != "line":
+        names = [r[cols.index(series)] for r in rows]
+        if len(set(names)) == len(rows) > 1:
+            # в каждом ряду одна точка: это категории, а не ряды, и место им на оси
+            x, series = series, None
+    rows, missing = fill_days(cols, rows, x, y, series, until)
     labels, data = _series(cols, rows, x, y, series)
     if len(labels) > (MAX_POINTS if kind == "line" else MAX_BARS):
         raise ChartError(f"слишком много точек ({len(labels)}): укрупните группировку или возьмите line")
@@ -145,9 +197,9 @@ def render(
         for i, (name, vals) in enumerate(data.items()):
             at = [p - 0.4 + width * (i + 0.5) for p in pos]
             bars = draw(at, [v or 0 for v in vals], width, color=colors[name], edgecolor="white",
-                        linewidth=1.5, label=name)
+                        linewidth=1.5 if many else 0, label=name)
             if n * len(data) <= 14:
-                ax.bar_label(bars, labels=["" if v is None else fmt(v) for v in vals], padding=3, fontsize=9, color=INK)
+                ax.bar_label(bars, labels=["нет" if v is None else fmt(v) for v in vals], padding=3, fontsize=9, color=INK)
     if mark_x and kind != "barh" and (_label(mark_x) in labels or mark_x in labels):
         at = labels.index(_label(mark_x)) if _label(mark_x) in labels else labels.index(mark_x)
         ax.axvline(at, color=INK2, linewidth=1, linestyle=(0, (3, 3)), zorder=0)
@@ -167,18 +219,17 @@ def render(
     ax.grid(axis="x" if kind == "barh" else "y", color=GRID, linewidth=0.8)
     ax.set_axisbelow(True)
     ax.tick_params(colors=INK2, labelsize=9, length=0)
-    ax.set_xlabel(x_label, fontsize=9, color=INK2)
-    ax.set_ylabel(y_label, fontsize=9, color=INK2)
+    (ax.set_xlabel if kind == "barh" else ax.set_ylabel)(value_label, fontsize=9, color=INK2)
     for side in ("top", "right", "left"):
         ax.spines[side].set_visible(False)
     ax.spines["bottom"].set_color(AXIS)
     if many:
         ax.legend(loc="lower left", bbox_to_anchor=(0, 1.0), ncol=min(3, len(data)), frameon=False,
                   fontsize=9, labelcolor=INK2, borderaxespad=0.2)
-    title = title.strip()[:110]
-    ax.set_title(title, loc="left", fontsize=12, color=INK, pad=12 + (18 * (-(-len(data) // 3)) if many else 0), wrap=True)
+    title = title.strip()[:140]
+    ax.set_title(textwrap.fill(title, 72), loc="left", fontsize=12, color=INK, pad=12 + (18 * (-(-len(data) // 3)) if many else 0))
 
     buf = io.BytesIO()
     fig.savefig(buf, format="png", facecolor="white", bbox_inches="tight", pad_inches=0.25, metadata={"Software": None})
     plt.close(fig)
-    return Chart(buf.getvalue(), title, caption.strip()[:900])
+    return Chart(buf.getvalue(), title, caption.strip()[:900], tuple(missing))

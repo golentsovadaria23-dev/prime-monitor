@@ -20,7 +20,7 @@ NORM_WEEKS = 8
 LOOKBACK_DAYS = 14  # насколько далеко назад ищем начало сбоя
 CUT_WEEKS = 4
 THRESHOLD = 0.3  # отклонение суточного числа строк, с которого источник считаем сбойным
-SHARP = 0.6  # остаток дня ниже этой доли нормы: час считается началом обрыва
+SHARP = 0.6  # час ниже этой доли нормы считается недобором
 
 # источник -> (таблица, что это, колонка времени)
 SOURCES = {
@@ -102,18 +102,19 @@ def deviation(profile: Profile, day: date) -> float | None:
 def onset_hour(today: list[int], usual: list[float], down: bool) -> int:
     """Час, с которого день пошёл не так.
 
-    Вниз: самый ранний час, начиная с которого любой остаток дня заметно меньше
-    обычного. Так ловится и обрыв, и постепенное угасание.
+    Вниз: час, от которого до конца суток недобор виден сильнее всего. При плавном угасании
+    это час, когда событий стало заметно меньше обычного, а не самое первое снижение.
     Вверх: самый ранний час с превышением не ниже половины пикового.
     """
     if down:
-        start = 24
+        # граница, после которой недобор против половины обычного уровня наибольший:
+        # нормальные часы до обрыва дают минус и в отрезок не попадают
+        best, start, short = 0.0, 0, 0.0
         for h in range(23, -1, -1):
-            usual_rest = sum(usual[h:])
-            if usual_rest and sum(today[h:]) >= SHARP * usual_rest:
-                break
-            start = h
-        return start if start < 24 else 0
+            short += SHARP * usual[h] - today[h]
+            if short >= best and short > 0:
+                best, start = short, h
+        return start
     excess = [t - u for t, u in zip(today, usual)]
     peak = max(excess)
     return next(h for h in range(24) if excess[h] >= peak / 2)

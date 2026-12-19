@@ -26,7 +26,7 @@ log = logging.getLogger(__name__)
 
 TIMEOUT = httpx.Timeout(600.0, connect=10.0)  # первая загрузка модели в память занимает до полуминуты
 MAX_STEPS = 10  # сколько раз модель может обратиться к инструментам за одну задачу
-MAX_TOKENS = 8000  # потолок одного ответа вместе с рассуждениями: модель не зациклится
+MAX_TOKENS = 6000  # потолок одного ответа вместе с рассуждениями: модель не зациклится
 _THINK = re.compile(r"<think>.*?(</think>|$)", re.DOTALL)
 
 FINISH = (
@@ -37,6 +37,10 @@ FINISH = (
 
 class AgentError(RuntimeError):
     """Агент не смог ответить. Текст безопасен для чата."""
+
+
+class BrokenCall(AgentError):
+    """Рантайм не смог разобрать вызов инструмента, который написала модель."""
 
 
 @dataclass(frozen=True)
@@ -84,6 +88,8 @@ def chat(client: httpx.Client, llm: LLMSettings, messages: list[dict], tools: li
         resp = client.post(url, headers=headers, json=body)
     except httpx.HTTPError as exc:
         raise AgentError(f"Локальная модель недоступна ({type(exc).__name__}): проверьте, что рантайм запущен") from exc
+    if resp.status_code == 500 and "invalid tool call" in resp.text:
+        raise BrokenCall("Модель не дописала вызов инструмента")
     if resp.status_code != 200:
         raise AgentError(f"Локальная модель ответила ошибкой HTTP {resp.status_code}: {resp.text[:200]}")
     try:
@@ -93,10 +99,18 @@ def chat(client: httpx.Client, llm: LLMSettings, messages: list[dict], tools: li
         raise AgentError("Локальная модель вернула ответ в неожиданном формате") from exc
 
 
+def _table_row(m: re.Match) -> str:
+    first, *rest = (c.strip() for c in m.group(1).split("|"))
+    return f"• {first}: {', '.join(rest)}" if rest else f"• {first}"
+
+
 def plain(text: str) -> str:
     """Текст для Telegram: без рассуждений и Markdown-разметки, которую чат не покажет."""
     text = _THINK.sub("", text)
     text = re.sub(r"\*\*(.+?)\*\*", r"\1", text, flags=re.DOTALL)
+    # таблицу Markdown чат показывает палками: строки превращаем в список
+    text = re.sub(r"^\|.*\|[ \t]*\n\|[ :|-]+\|[ \t]*\n", "", text, flags=re.MULTILINE)
+    text = re.sub(r"^\|(.+)\|[ \t]*$", _table_row, text, flags=re.MULTILINE)
     text = re.sub(r"^#{1,6}\s+", "", text, flags=re.MULTILINE)
     text = re.sub(r"^(\s*)[*-]\s+", r"\1• ", text, flags=re.MULTILINE)
     return text.replace("`", "").strip()
@@ -118,6 +132,7 @@ def run_loop(
     client: httpx.Client | None = None,
     max_steps: int = MAX_STEPS,
     on_step: Callable[[str], None] | None = None,
+    think: bool = True,
 ) -> str:
     """Довести задачу до текстового ответа. messages дополняется по ходу работы."""
     llm.require()
@@ -126,14 +141,27 @@ def run_loop(
     try:
         for step in range(1, max_steps + 1):
             t0 = time.monotonic()
-            msg = chat(client, llm, messages, tools.specs)
+            try:
+                msg = chat(client, llm, messages, tools.specs, think=think)
+            except BrokenCall as exc:
+                # ответ упёрся в MAX_TOKENS посреди вызова: короче получается без рассуждений
+                log.warning("Агент: шаг %d, %.0f с: %s", step, time.monotonic() - t0, exc)
+                if not think:
+                    raise
+                think = False
+                continue
             calls = msg.get("tool_calls") or []
             log.info("Агент: шаг %d, %.0f с, вызовов инструментов %d", step, time.monotonic() - t0, len(calls))
             if not calls:
                 text = plain(msg.get("content") or "")
                 if text:
                     return text
-                break  # всё ушло в рассуждения: просим ответ отдельно
+                if not think:
+                    break
+                # модель упёрлась в MAX_TOKENS, рассуждая по кругу: дальше работаем без рассуждений
+                log.info("Агент: рассуждения не закончились ни ответом, ни запросом, продолжаю без них")
+                think = False
+                continue
             messages.append({"role": "assistant", "content": msg.get("content") or "", "tool_calls": calls}
                             | ({"thinking": msg["thinking"]} if msg.get("thinking") else {}))
             for call in calls:

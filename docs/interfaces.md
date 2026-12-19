@@ -38,7 +38,8 @@
 | Инциденты | `prime.alerts.incidents.update_incidents` | `(open_incidents, anomalies, report_date, *, params, day_trusted, checked)` | `IncidentUpdate` |
 | Сводка | `prime.report.build_report` | `(result, *, params)` | `Report` |
 | Telegram | `prime.notify.telegram.send_report` | `(report, *, token, chat_id)`, chat_id: строка или список | `None` |
-| Хук алёрта | `prime.notify.hooks.on_alert` | `(incident, result)` | `None` |
+| Хук алёрта | `prime.notify.hooks.on_alert` | `(incident, result, *, params)` | `None` |
+| Хук сбоя данных | `prime.notify.hooks.on_data_failure` | `(checks, result, *, params)` | `None` |
 
 Пояснения:
 
@@ -80,19 +81,23 @@
 * `on_alert` вызывается один раз на каждый новый инцидент после отправки сводки
   и записи дня (`save_day`), поэтому `incident.id` уже заполнен. Сбой хука пишется
   в журнал и день не роняет.
+* `on_data_failure` вызывается там же, если не прошла проверка, которая в прошлом
+  отчёте проходила: `checks` это список таких проверок. Серия дней с одной и той же
+  проверкой даёт один вызов. WARNING хук не запускает.
+* `params` обоих хуков: раздел `[investigator]` из `config.toml` плюс `out`,
+  `config_path` и `log_dir`. Хуки запускают `python -m prime.investigator` отдельным
+  процессом и не ждут его (docs/agent.md).
 
-## Заготовки
+## Проверка подписей
 
-Заготовками остаются `notify/hooks.py` (`on_alert` пока пишет в журнал) и
-`investigator/` (`python -m prime.investigator --incident <id>`). Остальные
-этапы написаны. `tests/test_interfaces.py` сверяет
+Все этапы написаны. `tests/test_interfaces.py` сверяет
 подписи настоящих функций этапов с заглушками из `pipeline.STAGES`.
 
 ## Порядок внутри дня
 
 `run_day` вызывает этапы в таком порядке: ставка и тип дня, проверки,
 метрики, факторный анализ, правила (только для достоверного дня),
-инциденты, сводка, отправка, запись, хук по новым инцидентам. Запись результатов и отметка
+инциденты, сводка, отправка, запись, хуки по новым сбоям данных и инцидентам. Запись результатов и отметка
 «день обработан» идут одной транзакцией (`storage.save_day`). Если любой
 этап упал, день не отмечается, в `runs` остаётся `failed` с текстом ошибки
 без секретов, а `prime report --next` возьмёт этот день снова.
@@ -107,6 +112,7 @@
 | `incidents` | `save_day` по `IncidentUpdate` | `id`; открытый инцидент с ключом один |
 | `runs` | `cli.py` | `id` |
 | `processed_days` | `save_day` | `report_date` |
+| `investigations` | `prime.investigator` | `(subject, report_date)` |
 
 Дашборд читает только эти таблицы.
 

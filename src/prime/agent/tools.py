@@ -17,7 +17,7 @@ from __future__ import annotations
 import logging
 import re
 import sqlite3
-from datetime import datetime
+from datetime import date, datetime
 from decimal import Decimal
 from pathlib import Path
 from typing import Any
@@ -76,12 +76,12 @@ SPECS = [
         source=_s("к какой базе запрос", enum=["prime", "monitor"]),
         query=_s("SELECT с уже сгруппированными данными, отсортированный по оси x"),
         kind=_s("line: ход во времени, bar: сравнение, barh: сравнение с длинными подписями", enum=list(KINDS)),
-        x=_s("колонка оси x"),
+        x=_s("колонка с категориями или временем (для barh тоже), не с числами"),
         y={"type": "array", "items": {"type": "string"}, "description": "числовые колонки, каждая отдельным рядом"},
-        series=_s("колонка, по значениям которой делить на ряды (тогда y одна)"),
+        series=_s("колонка, по значениям которой делить на ряды, если на одну точку x их несколько (тогда y одна)"),
         title=_s("заголовок по-русски: что видно"),
         caption=_s("пояснение по-русски: что по осям, куда смотреть и что это значит"),
-        x_label=_s("подпись оси x с единицей"), y_label=_s("подпись оси y с единицей"),
+        value_label=_s("что показывают числа, с единицей: отмен в сутки, ₽"),
         mark_x=_s("значение x, которое отметить вертикальной линией, например начало сбоя")),
 ]
 
@@ -143,12 +143,14 @@ def table_text(cols: list[str], rows: list[tuple]) -> str:
 class Toolbox:
     """Инструменты с подключениями. Готовые диаграммы копятся в charts."""
 
-    def __init__(self, *, engine: Any, db_path: Path, log_dir: Path = Path("logs"), timeout_s: int = PG_TIMEOUT_S):
+    def __init__(self, *, engine: Any, db_path: Path, log_dir: Path = Path("logs"), timeout_s: int = PG_TIMEOUT_S,
+                 focus_day: date | None = None):
         self.engine = engine
         self.db_path = Path(db_path)
         self.log_dir = Path(log_dir)
         self.timeout_s = int(timeout_s)
         self.specs = SPECS
+        self.focus_day = focus_day  # сутки сбоя при расследовании: диаграммы по дням доводим до них
         self.charts: list[Chart] = []
         self.queries: list[str] = []
 
@@ -269,14 +271,15 @@ class Toolbox:
                 kind=str(kw.get("kind") or "line"), x=str(kw.get("x") or ""),
                 y=[y] if isinstance(y, str) else [str(c) for c in y], series=kw.get("series") or None,
                 title=str(kw.get("title") or ""), caption=str(kw.get("caption") or ""),
-                x_label=str(kw.get("x_label") or ""), y_label=str(kw.get("y_label") or ""),
-                mark_x=str(kw["mark_x"]) if kw.get("mark_x") else None,
+                value_label=str(kw.get("value_label") or ""),
+                mark_x=str(kw["mark_x"]) if kw.get("mark_x") else None, until=self.focus_day,
             )
         except ChartError as exc:
             return f"Ошибка: {exc}"
         self.charts.append(chart)
         return (f"Диаграмма {len(self.charts)} «{chart.title}» готова и уйдёт в чат с подписью. "
-                f"Данные на ней:\n{shorten_table(cols, rows)}")
+                + (f"Дней без строк на ней: {', '.join(str(d) for d in chart.missing)}. " if chart.missing else "")
+                + f"Данные на ней:\n{shorten_table(cols, rows)}")
 
     def run(self, name: str, args: Any) -> str:
         parsed = parse_args(args)
