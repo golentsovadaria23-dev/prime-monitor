@@ -94,6 +94,7 @@ LIFETIME = ["до 30 дн.", "30-90 дн.", "от 90 дн."]
 CHECK_NAMES = {
     1: "Даты по календарю", 2: "День целиком", 3: "Объём в норме", 4: "Значения в границах",
     5: "Цены тарифов", 6: "Повторные списания", 7: "Сверка выручки",
+    8: "Дубли payment_id", 9: "Связи таблиц",
 }
 DQ_TABLES = {"payments": "Платежи", "subscriptions": "Подписки", "clients": "Клиенты и привлечение",
              "service_usage": "Использование сервисов"}
@@ -629,7 +630,8 @@ def meter(ok: float, total: float) -> str:
 def tab_quality() -> None:
     show('<h2 class="sec" style="font-size:27px">Качество данных по источникам</h2>'
          '<p class="muted">Результаты проверок за выбранный период. Доля = прошли ÷ проверено.</p>')
-    checks = q("select report_date, check_id, name, passed, day_level, message from check_results "
+    checks = q("select report_date, check_id, name, passed, day_level, message, "
+               "json_extract(details, '$.status') as status from check_results "
                "where report_date between ? and ?", P)
     if checks.empty:
         missing("Проверки конвейера", "check_results")
@@ -649,6 +651,14 @@ def tab_quality() -> None:
                 st.dataframe(failed[["report_date", "check_id", "name", "message"]].rename(columns={
                     "report_date": "дата отчёта", "check_id": "№", "name": "проверка", "message": "сообщение"}),
                     hide_index=True, width="stretch")
+
+        notes = checks[checks["status"].isin(["warning", "skipped"])].sort_values("report_date", ascending=False)
+        if not notes.empty:
+            with st.expander(f"Пометки WARNING и SKIPPED: {len(notes)}"):
+                st.caption("WARNING: есть странность, но данным верим. SKIPPED: проверить нечем. День они не бракуют.")
+                st.dataframe(notes[["report_date", "status", "check_id", "name", "message"]].rename(columns={
+                    "report_date": "дата отчёта", "status": "статус", "check_id": "№", "name": "проверка",
+                    "message": "сообщение"}), hide_index=True, width="stretch")
 
     dq = M[M["name"].isin(["dq_checked", "dq_failed"]) & (M["report_date"] >= T0) & (M["report_date"] <= T1)]
     if dq.empty:

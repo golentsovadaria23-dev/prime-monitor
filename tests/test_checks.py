@@ -65,7 +65,7 @@ def test_bad_days_looks_two_weeks_back():
     assert checks.bad_days(hours, DAY + timedelta(days=1), {}) == [date(2026, 8, 17)]
 
 
-# ---------------------------------------------------------------- проверки 4-7 на подставных ответах базы
+# ---------------------------------------------------------------- проверки 4-9 на подставных ответах базы
 
 
 def fake_db(monkeypatch, **rows):
@@ -73,7 +73,7 @@ def fake_db(monkeypatch, **rows):
     monkeypatch.setattr(checks, "fetch_one", lambda conn, name, *a, **k: rows[name])
 
 
-CLEAN = dict.fromkeys(("bad_amount", "bad_status", "duplicate_ids", "no_subscription", "bad_sub_dates", "no_owner"), 0)
+CLEAN = dict.fromkeys(("bad_amount", "bad_status", "bad_sub_dates"), 0)
 
 
 def test_values(monkeypatch):
@@ -84,10 +84,36 @@ def test_values(monkeypatch):
     assert r.status == "fail" and r.metrics == ("revenue", "avg_payment")
 
 
+def test_duplicate_ids_and_links(monkeypatch):
+    fake_db(monkeypatch, check_duplicate_ids={"duplicate_ids": 0}, check_links={"no_subscription": 0, "no_owner": 0})
+    assert checks.check_duplicate_ids(None, DAY, schema="prime", params={}).status == "pass"
+    assert checks.check_links(None, DAY, schema="prime", params={}).status == "pass"
+    fake_db(monkeypatch, check_duplicate_ids={"duplicate_ids": 1}, check_links={"no_subscription": 0, "no_owner": 3})
+    r = checks.check_duplicate_ids(None, DAY, schema="prime", params={})
+    assert (r.check_id, r.status) == (8, "fail") and "revenue" in r.metrics
+    r = checks.check_links(None, DAY, schema="prime", params={})
+    assert (r.check_id, r.status, r.metrics) == (9, "fail", ("new_subs", "cancels"))
+
+
 def test_tariff_overlap_warns_but_does_not_fail(monkeypatch):
     fake_db(monkeypatch, check_tariff_overlaps=[{"tariff_id": 2, "fee_a": Decimal("449.00"), "fee_b": Decimal("429.00")}])
     r = checks.check_tariff_intervals(None, DAY, schema="prime", params={})
     assert r.passed and r.status == "warning" and "449" in r.message
+
+
+def test_warning_sends_short_note_once(monkeypatch):
+    """Пересечение цен началось 01.02: заметка в отчёте за 02.02, дальше тишина."""
+    row = {"tariff_id": 2, "fee_a": Decimal(449), "fee_b": Decimal(429)}
+    monkeypatch.setattr(checks, "fetch_all",
+                        lambda conn, name, p, schema: [row] if p["day"] >= date(2026, 2, 1) else [])
+    for report_date, count in ((date(2026, 2, 2), 2), (date(2026, 6, 10), 1)):
+        check = checks.check_tariff_intervals(None, report_date, schema="prime", params={})
+        r = DayResult(report_date=report_date, checks=[check])
+        msgs = report.build_messages(r)
+        assert r.day_trusted and len(msgs) == count
+    volume = checks.check_volume(history(**{"2026-08-30": [65] * 24}), DAY, {})
+    msgs = report.build_messages(DayResult(report_date=DAY + timedelta(days=1), checks=[volume]))
+    assert msgs[1].startswith("ℹ️ Заметка о данных") and "-35%" in msgs[1]
 
 
 @pytest.mark.parametrize("repeats, passed", [(15, True), (200, False)])
