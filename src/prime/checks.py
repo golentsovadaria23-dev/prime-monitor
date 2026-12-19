@@ -1,18 +1,18 @@
 """Проверки качества данных (компонент 3.4).
 
 Это проверки данных ПРАЙМ, а не тесты кода. Методология Даши:
-docs/monitoring/methodology.md и ветка docs/data-quality.
+docs/monitoring/data_quality.md.
 
 Проверки 1-3 решают, можно ли доверять дню целиком (day_level=True).
 Если хоть одна не прошла, pipeline не запускает бизнес-алёрты, сводка
 показывает предупреждение о данных, а платёжные метрики, в окно которых
-попал такой день, не публикуются (quality.py). Проверки 4-7 решают, можно
+попал такой день, не публикуются (quality.py). Проверки 4-9 решают, можно
 ли доверять конкретным цифрам: в CheckResult.metrics перечисляются метрики
 под вопросом.
 
 Статусы (CheckResult.status): fail, pass, а также warning и skipped. Два
-последних не проваливают проверку (passed=True): warning это известная
-странность, которая на наши цифры не влияет, skipped это «проверить нечем».
+последних не проваливают проверку (passed=True): warning это странность,
+при которой данным верим (в Telegram уходит короткая заметка), skipped это «проверить нечем».
 
 Окно проверок: отчётный день [report_date - 1, report_date) в UTC.
 Запросы считают агрегаты в базе ПРАЙМ (через prime.db и файлы в sql/),
@@ -61,6 +61,8 @@ NAMES = {
     5: "Цены тарифов не пересекаются",
     6: "Нет массовых повторных списаний",
     7: "Выручка сходится с источником",
+    8: "Нет дублей payment_id",
+    9: "Связи между таблицами целы",
 }
 
 Hours = Mapping[date, list[int]]  # день -> 24 числа платежей по часам UTC
@@ -184,31 +186,32 @@ def load_hours(engine: Any, report_date: date, *, schema: str, params: dict) -> 
     return out
 
 
-# ---------------------------------------------------------------- проверки цифр (4-7)
+# ---------------------------------------------------------------- проверки цифр (4-9)
 
 
 def _day_window(report_date: date) -> dict[str, Any]:
     return {"start": utc_midnight(report_date - timedelta(days=1)), "end": utc_midnight(report_date)}
 
 
-def check_values(engine: Any, report_date: date, *, schema: str, params: dict) -> CheckResult:
-    """4. Корректные значения и ключи: сумма > 0, известные статусы, нет
-    повторов payment_id и платежей без подписки, отмена не раньше начала."""
-    row = fetch_one(engine, "check_values", _day_window(report_date), schema)
-    problems = {
-        "bad_amount": ("сумма пустая или не больше нуля", ("revenue", "avg_payment")),
-        "bad_status": ("неизвестный статус платежа", PAYMENT_METRICS),
-        "duplicate_ids": ("повторяется payment_id", PAYMENT_METRICS),
-        "no_subscription": ("платёж без подписки", ("revenue", "payments")),
-        "bad_sub_dates": ("подписка закончилась раньше начала", ("cancels", "active_subs", "churn_7d")),
-        "no_owner": ("подписка без владельца", ("new_subs", "cancels")),
-    }
+def _count_problems(check_id: int, row: Mapping[str, Any],
+                    problems: Mapping[str, tuple[str, tuple[str, ...]]]) -> CheckResult:
+    """Любое ненулевое число нарушений проваливает проверку.
+    problems: столбец запроса -> (что не так, какие метрики под вопросом)."""
     found = {k: int(row[k]) for k in problems if row[k]}
     if not found:
-        return _result(4, "pass")
+        return _result(check_id, "pass")
     metrics = tuple(dict.fromkeys(m for k in found for m in problems[k][1]))
-    return _result(4, "fail", "; ".join(f"{problems[k][0]}: {n}" for k, n in found.items()),
+    return _result(check_id, "fail", "; ".join(f"{problems[k][0]}: {n}" for k, n in found.items()),
                    metrics=metrics, **found)
+
+
+def check_values(engine: Any, report_date: date, *, schema: str, params: dict) -> CheckResult:
+    """4. Корректные значения: сумма > 0, известные статусы, отмена не раньше начала."""
+    return _count_problems(4, fetch_one(engine, "check_values", _day_window(report_date), schema), {
+        "bad_amount": ("сумма пустая или не больше нуля", ("revenue", "avg_payment")),
+        "bad_status": ("неизвестный статус платежа", PAYMENT_METRICS),
+        "bad_sub_dates": ("подписка закончилась раньше начала", ("cancels", "active_subs", "churn_7d")),
+    })
 
 
 def check_tariff_intervals(engine: Any, report_date: date, *, schema: str, params: dict) -> CheckResult:
@@ -217,13 +220,18 @@ def check_tariff_intervals(engine: Any, report_date: date, *, schema: str, param
     Пересечение даёт warning, а не fail: наши метрики берут суммы из payments
     и к ценам по датам не присоединяются, поэтому выручка не двоится. Если
     появится метрика с таким соединением, проверку нужно сделать строгой.
+    Пересечение длится месяцами, поэтому details["ongoing"] отмечает, что у тарифа
+    оно было и накануне: сообщение уходит один раз, в первый день.
     """
     day = report_date - timedelta(days=1)
     rows = fetch_all(engine, "check_tariff_overlaps", {"day": day}, schema)
     if not rows:
         return _result(5, "pass")
-    text = "; ".join(f"тариф {r['tariff_id']}: {r['fee_a']:g} и {r['fee_b']:g} ₽" for r in rows)
-    return _result(5, "warning", f"две цены в один день ({text}), на метрики не влияет", overlaps=len(rows))
+    before = fetch_all(engine, "check_tariff_overlaps", {"day": day - timedelta(days=1)}, schema)
+    ongoing = {r["tariff_id"] for r in rows} <= {r["tariff_id"] for r in before}
+    text = "; ".join(f"тариф {r['tariff_id']}: {float(r['fee_a']):g} и {float(r['fee_b']):g} ₽" for r in rows)
+    return _result(5, "warning", f"две цены в один день ({text}), на метрики не влияет",
+                   overlaps=len(rows), ongoing=ongoing)
 
 
 def check_duplicate_charges(engine: Any, report_date: date, *, schema: str, params: dict) -> CheckResult:
@@ -272,7 +280,27 @@ def check_revenue_reconciles(engine: Any, report_date: date, *, schema: str, par
     return _result(7, "pass", source_revenue=float(base))
 
 
-VALUE_CHECKS = (check_values, check_tariff_intervals, check_duplicate_charges, check_revenue_reconciles)
+def check_duplicate_ids(engine: Any, report_date: date, *, schema: str, params: dict) -> CheckResult:
+    """8. payment_id не повторяется. Это повторная загрузка одной и той же строки,
+    а не повторное списание (проверка 6), поэтому порог нулевой."""
+    return _count_problems(8, fetch_one(engine, "check_duplicate_ids", _day_window(report_date), schema), {
+        "duplicate_ids": ("лишних строк с тем же payment_id", PAYMENT_METRICS),
+    })
+
+
+def check_links(engine: Any, report_date: date, *, schema: str, params: dict) -> CheckResult:
+    """9. У платежа есть подписка, у подписки есть клиент: иначе строки
+    пропадут из разрезов по каналам и тарифам."""
+    return _count_problems(9, fetch_one(engine, "check_links", _day_window(report_date), schema), {
+        "no_subscription": ("платежей без подписки", ("revenue", "payments")),
+        "no_owner": ("подписок без клиента", ("new_subs", "cancels")),
+    })
+
+
+VALUE_CHECKS = (
+    check_values, check_tariff_intervals, check_duplicate_charges,
+    check_revenue_reconciles, check_duplicate_ids, check_links,
+)
 
 
 # ---------------------------------------------------------------- точка входа этапа

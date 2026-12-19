@@ -7,7 +7,8 @@ MESSAGE_SEPARATOR:
 
   1. сводка (первая строка: дата, вторая: тип дня и ставка ЦБ);
   2. предупреждение о данных, если какая-то проверка не прошла;
-  3. по одному сообщению на каждый новый инцидент.
+  3. короткая заметка, если у проверки статус warning;
+  4. по одному сообщению на каждый новый инцидент.
 
 В консоли и в файле разделитель виден как черта между сообщениями,
 а notify/telegram.py по нему делит текст и отправляет части отдельно.
@@ -76,10 +77,12 @@ CHECK_HINTS = {
     1: "есть ли в источнике данные за пропущенные даты; после догрузки перезапустить отчёт за эту дату",
     2: "не оборвалась ли загрузка платежей: какие часы пустые и когда пришла последняя строка",
     3: "нет ли сбоя загрузки или дублей строк; сравнить объём с тем же днём прошлой недели",
-    4: "строки с нулевой или отрицательной суммой, неизвестными статусами и сессиями, которые кончаются раньше начала",
+    4: "строки с нулевой или отрицательной суммой, неизвестными статусами и подписками, которые кончаются раньше начала",
     5: "справочник цен тарифов: какие интервалы цен пересекаются",
     6: "повторные списания у одной подписки в пределах часа: не нужен ли возврат клиентам",
     7: "расхождение выручки с источником: фильтр по статусу success и границы суток в UTC",
+    8: "не загрузились ли одни и те же строки платежей дважды",
+    9: "полностью ли загружены подписки и клиенты: у каких строк нет пары",
 }
 
 # Что проверить при новом инциденте (по метрике).
@@ -187,7 +190,7 @@ def _context_line(result: DayResult) -> str:
 
 
 def _suspect_metrics(checks: list[CheckResult]) -> dict[str, CheckResult]:
-    """Метрики, которым нельзя доверять из-за проваленных проверок 4-7."""
+    """Метрики, которым нельзя доверять из-за проваленных проверок 4-9."""
     out: dict[str, CheckResult] = {}
     for c in checks:
         if not c.passed:
@@ -355,6 +358,17 @@ def build_data_warning(result: DayResult) -> str | None:
     return "\n".join(lines)
 
 
+def build_data_note(result: DayResult) -> str | None:
+    """Короткая заметка о WARNING. Продолжающуюся странность не повторяем."""
+    notes = [c for c in result.checks if c.status == "warning" and not c.details.get("ongoing")]
+    if not notes:
+        return None
+    lines = [f"ℹ️ Заметка о данных · {fmt_day(result.data_day)}"]
+    lines += [f"• Проверка {c.check_id}. {c.name}: {c.message}" for c in notes]
+    lines.append("Это не алёрт о бизнесе: по этим проверкам день не забракован.")
+    return "\n".join(lines)
+
+
 # ---------------------------------------------------------------- алёрты
 
 
@@ -474,13 +488,16 @@ def _level_after(factor: FactorResult, i: int) -> float:
 
 
 def build_messages(result: DayResult, *, params: dict[str, Any] | None = None) -> list[str]:
-    """Сообщения дня по порядку: сводка, предупреждение о данных, новые инциденты."""
+    """Сообщения дня по порядку: сводка, предупреждение и заметка о данных, новые инциденты."""
     params = params or {}
     limit = int(params.get("max_length", TELEGRAM_LIMIT))
     messages = [build_summary(result)]
     warning = build_data_warning(result)
     if warning:
         messages.append(warning)
+    note = build_data_note(result)
+    if note:
+        messages.append(note)
     messages += [build_alert(i, result) for i in result.incidents.opened]
     for i, text in enumerate(messages):
         if len(text) > limit:

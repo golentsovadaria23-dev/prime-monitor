@@ -35,7 +35,7 @@ uv run prime report --date 2026-08-31 --out stdout
 
 - [Сверка показателей с базой](../metrics.md)
 - [Правила определения даты отчёта](../interfaces.md)
-- [Методика качества данных](https://github.com/golentsovadaria23-dev/prime-monitor/blob/docs/data-quality/docs/monitoring/data_quality.md)
+- [Методика качества данных](data_quality.md)
 
 ## Что фиксируем после сквозного прогона
 
