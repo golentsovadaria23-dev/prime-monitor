@@ -170,9 +170,11 @@ RULES: tuple[Rule, ...] = (
 def evaluate(result: DayResult, *, history: History, params: Mapping[str, Any]) -> list[Anomaly]:
     """Этап «Правила»: аномалии дня по всем включённым правилам.
 
-    Побочно записывает в result.rules_checked ключи правил, которые сравнили с нормой.
+    Побочно записывает в result.rules_checked ключи правил, которые сравнили с нормой,
+    а в result.rules_no_history метрики правил, для нормы которых мало истории.
     """
     result.rules_checked = frozenset()
+    result.rules_no_history = ()
     if not result.day_trusted:
         return []
     p = {**DEFAULTS, **dict(params or {})}
@@ -182,6 +184,7 @@ def evaluate(result: DayResult, *, history: History, params: Mapping[str, Any]) 
 
     anomalies: list[Anomaly] = []
     checked: set[str] = set()
+    no_history: list[str] = []
     for rule in RULES:
         if rule.key in disabled:
             continue
@@ -201,6 +204,7 @@ def evaluate(result: DayResult, *, history: History, params: Mapping[str, Any]) 
         )
         if norm is None:
             log.info("Правило %s пропущено: мало истории для нормы", rule.key)
+            no_history.append(rule.metric)
             continue
         checked.add(rule.key)
         if not norm.is_anomalous(value):
@@ -232,6 +236,7 @@ def evaluate(result: DayResult, *, history: History, params: Mapping[str, Any]) 
             )
         )
     result.rules_checked = frozenset(checked)
+    result.rules_no_history = tuple(no_history)
     return anomalies
 
 

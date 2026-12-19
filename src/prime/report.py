@@ -310,6 +310,10 @@ def build_summary(result: DayResult) -> str:
         lines += ["", "⚠️ Вне нормы:"]
         lines += [f"• {a.message}" for a in result.anomalies]
 
+    if result.rules_no_history:
+        names = ", ".join(_metric_label(m).lower() for m in result.rules_no_history)
+        lines += ["", f"ℹ️ Правила алёртов не проверены, мало истории: {names}"]
+
     inc = result.incidents
     if inc.still_open:
         lines += ["", "⏳ Продолжаются (повторно не пишу):"]

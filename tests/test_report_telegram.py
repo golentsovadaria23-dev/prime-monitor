@@ -69,6 +69,12 @@ def day(**overrides) -> DayResult:
 # ---------------------------------------------------------------- сводка
 
 
+def test_summary_says_rules_not_checked_without_history():
+    text = rep.build_summary(day(anomalies=[], rules_no_history=("cancels", "revenue")))
+    assert "Правила алёртов не проверены, мало истории: отмены, выручка" in text
+    assert "не проверены" not in rep.build_summary(day())
+
+
 def test_summary_second_line_is_day_type_and_rate():
     lines = rep.build_summary(day()).split("\n")
     assert "отчёт за 24.08.2026 (данные за 23.08.2026)" in lines[0]

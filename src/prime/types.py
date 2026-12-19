@@ -172,6 +172,9 @@ class DayResult:
     # alerts.rules.evaluate). Инцидент закрывается только по проверенному правилу.
     # None: правила не сообщили, что проверяли, и закрывается всё без срабатывания.
     rules_checked: frozenset[str] | None = None
+    # Метрики, правила по которым пропущены из-за короткой истории (тоже заполняет evaluate).
+    # Сводка пишет о них прямо, чтобы «не проверяли» не читалось как «всё в норме».
+    rules_no_history: tuple[str, ...] = ()
     incidents: IncidentUpdate = field(default_factory=IncidentUpdate)
     report: Report | None = None
 
