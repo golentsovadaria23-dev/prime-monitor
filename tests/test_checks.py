@@ -132,7 +132,32 @@ def test_revenue_reconciles(monkeypatch, joined, passed):
     assert checks.check_revenue_reconciles(None, DAY, schema="prime", params={}).passed is passed
 
 
+@pytest.mark.parametrize("today, weeks, status, blocked", [
+    (15000, 8, "pass", None), (0, 8, "warning", "usage"), (7000, 8, "warning", "usage"),
+    (0, 2, "warning", "usage"), (15000, 2, "skipped", None),
+])
+def test_usage_present(monkeypatch, today, weeks, status, blocked):
+    rows = [{"day": DAY - timedelta(days=7 * i), "n": 15000} for i in range(1, weeks + 1)]
+    fake_db(monkeypatch, check_usage=rows + ([{"day": DAY, "n": today}] if today else []))
+    r = checks.check_usage_present(None, DAY + timedelta(days=1), schema="prime", params={})
+    assert (r.check_id, r.status, r.passed, r.day_level) == (10, status, True, False)
+    assert r.details.get("blocked_dim") == blocked
+
+
 # ---------------------------------------------------------------- блокировка метрик
+
+
+def test_missing_usage_blocks_only_usage_split():
+    check = CheckResult(10, "сессии", True, False, "за день нет ни одной сессии",
+                        details={"status": "warning", "blocked_dim": "usage"})
+    r = DayResult(DAY, checks=[check], metrics=[
+        MetricValue("cancels", "day", 10.0), MetricValue("cancels", "day", 10.0, {"channel": "crm"}),
+        MetricValue("cancels", "day", 10.0, {"channel": "crm", "usage": "до 60 мин"}),
+    ])
+    quality.block_untrusted(r)
+    assert [m.value for m in r.metrics] == [10, 10, None] and r.day_trusted
+    assert "нет ни одной сессии" in report.build_data_note(r)
+
 
 
 def day_result(report_date: date, bad: list[str], new_subs: float = 350) -> DayResult:

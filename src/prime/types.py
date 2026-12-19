@@ -37,7 +37,7 @@ class DayContext:
 class CheckResult:
     """Результат одной проверки качества данных.
 
-    check_id: номер проверки (1-9, docs/monitoring/data_quality.md).
+    check_id: номер проверки (1-10, docs/monitoring/data_quality.md).
     day_level=True для проверок 1-3: провал любой из них делает день
     недостоверным, и бизнес-алёрты за этот день не запускаются.
     metrics: имена метрик, которым нельзя доверять при провале (для 4-9).

@@ -300,6 +300,24 @@ if M.empty:
     st.stop()
 M_KEY = M["name"] + "|" + M["win"] + "|" + M["dims"]
 
+HOLIDAY, WEEKEND = "#f59e0b", "#94a3b8"  # праздник янтарный, обычный выходной серый
+
+
+def days_off() -> dict[pd.Timestamp, str]:
+    """Дата отчёта -> «праздник» или «выходной» по производственному календарю.
+
+    Календарь хранится по дням данных, а отчёт за D описывает сутки D-1,
+    поэтому дату сдвигаем на день вперёд, как на графиках.
+    """
+    rows = q("select day, payload from external where source like '%calendar%'")
+    out = {}
+    for day, payload in zip(rows["day"], rows["payload"]):
+        value = json.loads(payload)
+        kind = value.get("day_type") if isinstance(value, dict) else value
+        if kind in ("праздник", "выходной"):
+            out[pd.Timestamp(day) + timedelta(days=1)] = kind
+    return out
+
 
 def series(name: str, win: str = "day", dims: dict | None = None) -> pd.Series:
     """Значения метрики по датам отчёта (весь период в базе)."""
@@ -547,9 +565,15 @@ def tab_dynamics() -> None:
         st.markdown('<p class="sec">Отток по каналу и использованию</p>', unsafe_allow_html=True)
         sub = M[(M["name"] == "cancels") & (M["win"] == "day") & (M["dims"].str.contains('"usage"'))]
         sub = sub[(sub["report_date"] >= T0) & (sub["report_date"] <= T1)]
-        if sub.empty:
+        # NULL ставит quality.py, если за день нет сессий (проверка 10)
+        hidden = sorted(set(sub.loc[sub["value"].isna(), "report_date"]))
+        sub = sub.dropna(subset=["value"])
+        if hidden:
+            st.caption("Не показаны отчёты за " + ", ".join(f"{pd.Timestamp(d):%d.%m.%Y}" for d in hidden)
+                       + ": нет данных об использовании сервисов (проверка 10).")
+        if sub.empty and not hidden:
             missing("Отток по каналу и использованию", "cancels с разрезом channel и usage")
-        else:
+        elif not sub.empty:
             d = sub["dims"].map(json.loads)
             sub = sub.assign(ch=d.map(lambda x: x.get("channel")), us=d.map(lambda x: x.get("usage")))
             grid = sub.pivot_table(index="ch", columns="us", values="value", aggfunc="sum").fillna(0)
@@ -573,6 +597,11 @@ def tab_dynamics() -> None:
         s = in_period(s) * (100 if metric in SHARES else 1)
         fig = go.Figure(go.Scatter(x=s.index, y=s, mode="lines+markers", line=dict(color="#116bc1", width=2),
                                    marker=dict(size=6), hovertemplate="%{x|%d.%m.%Y} · %{y:,.1f}<extra></extra>"))
+        for d, kind in days_off().items():
+            if T0 <= d <= T1:
+                fig.add_vrect(x0=d - timedelta(hours=12), x1=d + timedelta(hours=12), layer="below", line_width=0,
+                              fillcolor=HOLIDAY if kind == "праздник" else WEEKEND,
+                              opacity=0.45 if kind == "праздник" else 0.18)
         inc = q("select metric, opened_on, closed_on from incidents where metric = ?", (metric,))
         for _, r in inc.iterrows():
             x0 = pd.Timestamp(r["opened_on"])
@@ -580,7 +609,8 @@ def tab_dynamics() -> None:
             if x1 >= T0 and x0 <= T1:
                 fig.add_vrect(x0=x0, x1=x1, fillcolor=RED, opacity=0.1, line_width=0)
         chart(fig, 280)
-        st.caption("Красным отмечены периоды открытых инцидентов по этому показателю.")
+        show(legend([("Праздник", HOLIDAY), ("Выходной", WEEKEND), ("Открытый инцидент", RED)]))
+        st.caption("Тип дня относится к суткам, которые описывает отчёт, то есть к дню перед датой на графике.")
         with st.expander("Значения по датам"):
             st.dataframe(pd.DataFrame({"дата отчёта": s.index.strftime("%d.%m.%Y"),
                                        NAMES[metric]: [fmt(v / (100 if metric in SHARES else 1), metric) for v in s]})
@@ -595,11 +625,16 @@ def tab_dynamics() -> None:
     def tile(v: float) -> str:
         return "#e1e6ef" if pd.isna(v) else palette[min(4, int(5 * (v - lo) / max(1, hi - lo)))]
 
+    off = days_off()
+
+    def tile_mark(d: pd.Timestamp) -> str:
+        return f";box-shadow:inset 0 0 0 3px {HOLIDAY}" if off.get(d) == "праздник" else ""
+
     with g1:
         show('<div class="gallery"><h3>Выручка по дням</h3><div class="tiles">' + "".join(
-            f'<div style="background:{tile(v)}" '
-            f'title="{ddmm(i)} · {fmt(v, "revenue")}">{ddmm(i)}</div>' for i, v in rv.items())
-            + '</div><p class="legend">Светлее: меньше выручки, теплее: больше, серый: нет достоверных данных</p></div>')
+            f'<div style="background:{tile(v)}{tile_mark(i)}" '
+            f'title="{ddmm(i)} · {fmt(v, "revenue")}{" · " + off[i] if i in off else ""}">{ddmm(i)}</div>' for i, v in rv.items())
+            + '</div><p class="legend">Светлее: меньше выручки, теплее: больше, серый: нет достоверных данных, янтарная рамка: праздник</p></div>')
     with g2:
         nn, cc = new.reindex(last7), cancels.reindex(last7)
         mx = max(1.0, nn.max(), cc.max())

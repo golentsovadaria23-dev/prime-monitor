@@ -287,6 +287,8 @@ def build(out: Path, start: date, end: date, seed: int = 7) -> Path:
             ("cbr_key_rate", d.isoformat(), json.dumps({"value": rate}), started.isoformat()),
         )
         dtype = "выходной" if data_day.weekday() >= 5 else "рабочий"
+        if (data_day.month, data_day.day) in {(2, 23), (3, 8), (5, 1), (5, 9), (6, 12)}:
+            dtype = "праздник"
         conn.execute(
             "insert into external values (?, ?, ?, ?)",
             ("calendar", data_day.isoformat(), json.dumps({"day_type": dtype}, ensure_ascii=False), started.isoformat()),
