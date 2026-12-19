@@ -168,6 +168,10 @@ class DayResult:
     metrics: list[MetricValue] = field(default_factory=list)
     factor: FactorResult | None = None
     anomalies: list[Anomaly] = field(default_factory=list)
+    # Ключи правил, которые в этот день действительно сравнили с нормой (заполняет
+    # alerts.rules.evaluate). Инцидент закрывается только по проверенному правилу.
+    # None: правила не сообщили, что проверяли, и закрывается всё без срабатывания.
+    rules_checked: frozenset[str] | None = None
     incidents: IncidentUpdate = field(default_factory=IncidentUpdate)
     report: Report | None = None
 

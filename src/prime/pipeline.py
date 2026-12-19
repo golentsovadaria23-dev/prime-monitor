@@ -97,9 +97,11 @@ def _stub_incidents(
     *,
     params: dict,
     day_trusted: bool = True,
+    checked=None,
 ) -> IncidentUpdate:
     """Простейшая логика: новое событие открывает инцидент, пропавшее закрывает.
-    В недостоверный день ничего не закрываем: правила не запускались."""
+    В недостоверный день ничего не закрываем: правила не запускались. Если задан
+    checked, закрываем только инциденты проверенных правил."""
     by_key = {i.key: i for i in open_incidents}
     if not day_trusted:
         return IncidentUpdate(still_open=list(open_incidents))
@@ -108,8 +110,10 @@ def _stub_incidents(
         Incident(key=a.key, metric=a.metric, opened_on=report_date, reason=a.message)
         for k, a in fired.items() if k not in by_key
     ]
-    closed = [replace(i, status="closed", closed_on=report_date) for k, i in by_key.items() if k not in fired]
-    still = [i for k, i in by_key.items() if k in fired]
+    done = None if checked is None else set(checked)
+    gone = {k for k in by_key if k not in fired and (done is None or k in done)}
+    closed = [replace(i, status="closed", closed_on=report_date) for k, i in by_key.items() if k in gone]
+    still = [i for k, i in by_key.items() if k not in gone]
     return IncidentUpdate(opened=opened, closed=closed, still_open=still)
 
 
@@ -245,6 +249,7 @@ def run_day(
         report_date,
         params=options.stage("alerts"),
         day_trusted=result.day_trusted,
+        checked=result.rules_checked,
     )
     result.report = stage("report")(result, params=options.stage("report"))
 

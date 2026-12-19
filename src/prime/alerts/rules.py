@@ -17,7 +17,13 @@
 Правила не ходят в ПРАЙМ: история берётся из data/prime.db через
 `history` (это storage.metric_history), значение дня из result.metrics.
 Если проверки дня 1-3 не прошли, правила не запускаются вовсе. Если
-проверка 4-7 пометила метрику недостоверной, правило по ней молчит.
+проверка 4-9 пометила метрику недостоверной, правило по ней молчит.
+
+Кроме аномалий evaluate записывает в result.rules_checked ключи правил,
+которые в этот день действительно сравнили с нормой. Правило, пропущенное
+из-за недостоверной метрики, пустого значения, короткой истории или
+выключенное, туда не попадает, и его открытый инцидент не закрывается:
+«не проверяли» не значит «вернулось в норму».
 
 Все пороги и k приходят аргументом `params` (раздел [alerts] config.toml):
 
@@ -162,7 +168,11 @@ RULES: tuple[Rule, ...] = (
 
 
 def evaluate(result: DayResult, *, history: History, params: Mapping[str, Any]) -> list[Anomaly]:
-    """Этап «Правила»: аномалии дня по всем включённым правилам."""
+    """Этап «Правила»: аномалии дня по всем включённым правилам.
+
+    Побочно записывает в result.rules_checked ключи правил, которые сравнили с нормой.
+    """
+    result.rules_checked = frozenset()
     if not result.day_trusted:
         return []
     p = {**DEFAULTS, **dict(params or {})}
@@ -171,6 +181,7 @@ def evaluate(result: DayResult, *, history: History, params: Mapping[str, Any]) 
     untrusted = _untrusted_metrics(result)
 
     anomalies: list[Anomaly] = []
+    checked: set[str] = set()
     for rule in RULES:
         if rule.key in disabled:
             continue
@@ -191,6 +202,7 @@ def evaluate(result: DayResult, *, history: History, params: Mapping[str, Any]) 
         if norm is None:
             log.info("Правило %s пропущено: мало истории для нормы", rule.key)
             continue
+        checked.add(rule.key)
         if not norm.is_anomalous(value):
             continue
 
@@ -219,6 +231,7 @@ def evaluate(result: DayResult, *, history: History, params: Mapping[str, Any]) 
                 details=details,
             )
         )
+    result.rules_checked = frozenset(checked)
     return anomalies
 
 

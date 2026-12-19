@@ -35,7 +35,7 @@
 | Метрики | `prime.analytics.metrics.compute_metrics` | `(engine, report_date, *, schema, params)` | `list[MetricValue]` |
 | Факторный анализ | `prime.analytics.factor.factor_analysis` | `(engine, report_date, *, schema, params)` | `FactorResult \| None` |
 | Правила | `prime.alerts.rules.evaluate` | `(result, *, history, params)` | `list[Anomaly]` |
-| Инциденты | `prime.alerts.incidents.update_incidents` | `(open_incidents, anomalies, report_date, *, params, day_trusted)` | `IncidentUpdate` |
+| Инциденты | `prime.alerts.incidents.update_incidents` | `(open_incidents, anomalies, report_date, *, params, day_trusted, checked)` | `IncidentUpdate` |
 | Сводка | `prime.report.build_report` | `(result, *, params)` | `Report` |
 | Telegram | `prime.notify.telegram.send_report` | `(report, *, token, chat_id)`, chat_id: строка или список | `None` |
 | Хук алёрта | `prime.notify.hooks.on_alert` | `(incident, result)` | `None` |
@@ -67,6 +67,11 @@
   `before`, без недостоверных дней. Норма по дню недели берётся отсюда.
 * `Anomaly.key`: устойчивый ключ события (`cancels_above_norm`). Пока
   инцидент с этим ключом открыт, новый не открывается и сообщение не уходит.
+* `checked` в инцидентах: `result.rules_checked`, ключи правил, которые в этот
+  день сравнили метрику с нормой (их записывает `evaluate`). Инцидент закрывается
+  только по проверенному правилу. Если правило пропущено (метрика под вопросом
+  после проверок 4-9, нет значения, мало истории, правило выключено), инцидент
+  остаётся открытым.
 * `day_trusted` в инцидентах: в недостоверный день правила не запускаются,
   поэтому открытые инциденты не закрываются, а остаются в `still_open`.
 * Имена метрик, на которые опираются правила (окно `day`): `cancels` (итог
