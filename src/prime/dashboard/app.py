@@ -521,6 +521,32 @@ def tab_dynamics() -> None:
             chart(fig, 220)
             show(legend([("Новые", GREEN), ("Ушли", RED)]))
 
+    with st.container(border=True):
+        st.markdown('<p class="sec">Отток платящих и пробных</p>', unsafe_allow_html=True)
+        churn = split("churn_7d", "7d", "payer")
+        if churn.empty:
+            missing("Отток платящих и пробных", "churn_7d с разрезом payer")
+        else:
+            cols = [split("active_subs", "day", "payer"), split("cancels", "day", "payer"),
+                    split("cancels", "7d", "payer")]
+            def cell(frame: pd.DataFrame, payer: str) -> str:
+                return num(at(frame[payer], D) if payer in frame else None)
+            show('<table class="t"><tr><th>Группа</th><th>Активны</th><th>Ушли за день</th><th>Ушли за 7 дней</th>'
+                 '<th>Отток за 7 дней</th></tr>' + "".join(
+                     f'<tr><th scope="row">{esc(p)}</th>' + "".join(f"<td>{cell(f, p)}</td>" for f in cols)
+                     + f'<td>{fmt(at(churn[p], D) if p in churn else None, "churn_7d")}</td></tr>'
+                     for p in ("платящие", "пробные", "без оплаты")) + "</table>")
+            st.caption("Платящие: была хотя бы одна успешная оплата. Пробные: начали с пробного периода и ещё "
+                       "не платили. Без оплаты: не пробные, первой успешной оплаты ещё не было.")
+            fig = go.Figure()
+            for p, color in (("платящие", BLUE), ("пробные", VIOLET)):
+                if p in churn:
+                    c = in_period(churn[p]) * 100
+                    fig.add_scatter(x=c.index, y=c, name=p, mode="lines", line=dict(color=color, width=2),
+                                    hovertemplate="%{x|%d.%m} · " + p + " %{y:.1f}%<extra></extra>")
+            chart(fig, 190)
+            show(legend([("Платящие, %", BLUE), ("Пробные, %", VIOLET)]))
+
     left, right = st.columns(2)
     with left:
         with st.container(border=True):

@@ -32,6 +32,7 @@ from typing import Any
 
 from prime.quality import bad_days
 from prime.types import (
+    PAYERS,
     Anomaly,
     CheckResult,
     DayResult,
@@ -232,6 +233,9 @@ def _metric_lines(result: DayResult) -> list[str]:
         add(f"❌ Неуспешные списания: {fmt_share(m.get('failed_share'))}{tail}", "failed_share")
     if m.has("active_subs"):
         add(f"👥 Активные подписки: {fmt_count(m.get('active_subs'))}", "active_subs")
+        groups = dict(m.by_dim("active_subs", "payer"))
+        if groups:
+            lines.append("   " + " · ".join(f"{p} {fmt_count(groups[p])}" for p in PAYERS if p in groups))
     if m.has("new_subs") or m.has("cancels"):
         net = m.get("net_growth")
         if net is None and m.get("new_subs") is not None and m.get("cancels") is not None:
@@ -252,6 +256,10 @@ def _metric_lines(result: DayResult) -> list[str]:
         if churn is None:
             churn = m.get("churn_7d")
         add(f"📉 Отток за 7 дней: {fmt_share(churn)}", "churn_7d")
+        shares, gone = dict(m.by_dim("churn_7d", "payer", "7d")), dict(m.by_dim("cancels", "payer", "7d"))
+        parts = [f"{p} {fmt_share(shares[p])} ({fmt_count(gone.get(p))})" for p in PAYERS[:2] if p in shares]
+        if parts:
+            lines.append("   " + " · ".join(parts))
     if m.has("money_at_risk"):
         risk = m.get("money_at_risk", "7d")
         if risk is None:

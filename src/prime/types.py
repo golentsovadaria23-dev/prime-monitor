@@ -58,6 +58,10 @@ class CheckResult:
         return "fail" if not self.passed else str(self.details.get("status", "pass"))
 
 
+# Группы подписок: была успешная оплата; пробная без оплат; не пробная без оплат.
+PAYERS = ("платящие", "пробные", "без оплаты")
+
+
 @dataclass(frozen=True)
 class MetricValue:
     """Одно значение метрики.

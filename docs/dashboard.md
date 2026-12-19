@@ -16,7 +16,8 @@
 `revenue`, `payments`, `avg_payment`, `failed_share`, `active_subs`, `new_subs`,
 `cancels`, `net_growth`, `churn_7d`, `money_at_risk`, `subs_at_risk`,
 `recovered_3d_share`, `failed_share_by_method`, разрез `channel` у
-`new_subs` и `cancels`, `factor_*` факторного анализа.
+`new_subs` и `cancels`, `factor_*` факторного анализа. Разрез `payer` (платящие, пробные,
+без оплаты) у `active_subs`, `cancels` и `churn_7d` показан в блоке «Отток платящих и пробных».
 
 ## Нужны дополнительно
 

@@ -18,7 +18,7 @@ from typing import Any
 from sqlalchemy import Connection, Engine
 
 from prime.db import fetch_all, fetch_one, to_float, utc_midnight
-from prime.types import MetricValue, Window
+from prime.types import PAYERS, MetricValue, Window
 
 NO_CHANNEL = "без канала"
 
@@ -86,6 +86,29 @@ def method_metrics(rows: list[dict[str, Any]], window: Window) -> list[MetricVal
     ]
 
 
+def payer_metrics(
+    active: list[dict[str, Any]], active_start: list[dict[str, Any]],
+    cancels_day: list[dict[str, Any]], cancels_7d: list[dict[str, Any]],
+) -> list[MetricValue]:
+    """Метрики 4-6 по группам PAYERS, разрез {"payer": ...}. Группа без строк это 0.
+
+    Отток группы: её отмены за 7 дней / её активные на D-7. Группа отмены берётся
+    на момент отмены: кто успел заплатить, уходит уже как платящий.
+    """
+    act, start, day, week = ({r["payer"]: float(r["n"]) for r in rows}
+                             for rows in (active, active_start, cancels_day, cancels_7d))
+    out: list[MetricValue] = []
+    for p in PAYERS:
+        dims = {"payer": p}
+        out += [
+            MetricValue("active_subs", "day", act.get(p, 0.0), dims),
+            MetricValue("cancels", "day", day.get(p, 0.0), dims),
+            MetricValue("cancels", "7d", week.get(p, 0.0), dims),
+            MetricValue("churn_7d", "7d", ratio(week.get(p, 0.0), start.get(p)), dims),
+        ]
+    return out
+
+
 # --- запросы к базе ---------------------------------------------------------
 
 
@@ -121,6 +144,17 @@ def compute_metrics(
     cancels_7d = next(m.value for m in out if m.name == "cancels" and m.window == "7d" and not m.dims)
     out.append(MetricValue("active_subs_start", "7d", float(active_start["active_subs"])))
     out.append(MetricValue("churn_7d", "7d", ratio(cancels_7d, active_start["active_subs"])))
+
+    # Те же метрики 4-6 отдельно для платящих и пробных.
+    start_day, end_day = win["day"]
+    out += payer_metrics(
+        fetch_all(conn, "subs_active_by_payer", {"at": utc_midnight(report_date)}, schema),
+        fetch_all(conn, "subs_active_by_payer", {"at": utc_midnight(start_7d)}, schema),
+        fetch_all(conn, "subs_cancels_by_payer",
+                  {"start": utc_midnight(start_day), "end": utc_midnight(end_day)}, schema),
+        fetch_all(conn, "subs_cancels_by_payer",
+                  {"start": utc_midnight(start_7d), "end": utc_midnight(end_7d)}, schema),
+    )
 
     # Метрика 7: деньги под угрозой за 7 дней.
     params_7d = {"start": utc_midnight(start_7d), "end": utc_midnight(end_7d)}

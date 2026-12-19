@@ -6,7 +6,7 @@ from decimal import Decimal
 import pytest
 
 from prime.analytics.factor import chain_substitution, factors_from_row, weeks
-from prime.analytics.metrics import flow_metrics, payment_metrics, ratio, windows
+from prime.analytics.metrics import flow_metrics, payer_metrics, payment_metrics, ratio, windows
 from prime.db import load_sql
 
 
@@ -43,6 +43,15 @@ def test_flow_metrics_totals_and_channels():
     assert total == {"new_subs": 5.0, "cancels": 10.0, "net_growth": -5.0}
     tel = {x.name: x.value for x in out if x.dims.get("channel") == "partner_telecom"}
     assert tel["net_growth"] == -7.0
+
+
+def test_payer_metrics_split_churn():
+    rows = lambda *n: [{"payer": p, "n": x} for p, x in zip(("платящие", "пробные", "без оплаты"), n)]  # noqa: E731
+    out = payer_metrics(rows(900, 50, 10), rows(1000, 40), rows(5), rows(100, 4, 1))
+    v = {(m.name, m.window, m.dims["payer"]): m.value for m in out}
+    assert v["churn_7d", "7d", "платящие"] == 0.1 and v["churn_7d", "7d", "пробные"] == 0.1
+    assert v["churn_7d", "7d", "без оплаты"] is None  # на D-7 таких не было, делить не на что
+    assert v["cancels", "day", "пробные"] == 0 and v["active_subs", "day", "платящие"] == 900
 
 
 def test_chain_substitution_sums_exactly():

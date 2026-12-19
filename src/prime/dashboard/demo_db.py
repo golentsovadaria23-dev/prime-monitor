@@ -116,6 +116,12 @@ def _dashboard_rows(d: date, m: dict[str, float], history: list[dict[str, float]
     for band, share in zip(LIFETIME, life_share):
         add("cancels", "day", m["cancels"] * share, {"lifetime": band})
         add("cancels", "7d", c7 * share, {"lifetime": band})
+    for payer, share in (("платящие", 0.985), ("пробные", 0.012), ("без оплаты", 0.003)):
+        gone = 0.97 if payer == "платящие" else 0.025 if payer == "пробные" else 0.005
+        add("active_subs", "day", m["active_subs"] * share, {"payer": payer})
+        add("cancels", "day", m["cancels"] * gone, {"payer": payer})
+        add("cancels", "7d", c7 * gone, {"payer": payer})
+        add("churn_7d", "7d", c7 * gone / (week[0]["active_subs"] * share), {"payer": payer})
     ch_share = dict(CHANNELS)
     if spike:
         ch_share = {ch: (0.7 if ch == "partner_telecom" else v * 0.3 / 0.8) for ch, v in CHANNELS.items()}

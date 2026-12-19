@@ -69,6 +69,19 @@ def day(**overrides) -> DayResult:
 # ---------------------------------------------------------------- сводка
 
 
+def test_summary_splits_churn_by_payer():
+    r = day()
+    r.metrics += [MetricValue("active_subs", "day", 118_000, {"payer": "платящие"}),
+                  MetricValue("active_subs", "day", 1_900, {"payer": "пробные"}),
+                  MetricValue("cancels", "7d", 1_743, {"payer": "платящие"}),
+                  MetricValue("churn_7d", "7d", 0.009, {"payer": "платящие"}),
+                  MetricValue("cancels", "7d", 26, {"payer": "пробные"}),
+                  MetricValue("churn_7d", "7d", 0.013, {"payer": "пробные"})]
+    text = rep.build_summary(r).replace("\xa0", " ")
+    assert "платящие 118 000 · пробные 1 900" in text
+    assert "платящие 0,9% (1 743) · пробные 1,3% (26)" in text
+
+
 def test_summary_says_rules_not_checked_without_history():
     text = rep.build_summary(day(anomalies=[], rules_no_history=("cancels", "revenue")))
     assert "Правила алёртов не проверены, мало истории: отмены, выручка" in text
