@@ -52,6 +52,9 @@ DEFAULTS: dict[str, Any] = {
 LOOKBACK_DAYS = 14
 
 PAYMENT_METRICS = ("revenue", "payments", "avg_payment", "failed_share")
+# Метрика 7 считается по тем же платежам и по связи платежа с подпиской,
+# поэтому наследует проверки статусов, сумм, дублей и связей (4, 8, 9).
+RISK_METRICS = ("money_at_risk", "subs_at_risk", "recovered_3d_share", "failed_share_by_method")
 
 NAMES = {
     1: "Данные за день есть",
@@ -208,8 +211,8 @@ def _count_problems(check_id: int, row: Mapping[str, Any],
 def check_values(engine: Any, report_date: date, *, schema: str, params: dict) -> CheckResult:
     """4. Корректные значения: сумма > 0, известные статусы, отмена не раньше начала."""
     return _count_problems(4, fetch_one(engine, "check_values", _day_window(report_date), schema), {
-        "bad_amount": ("сумма пустая или не больше нуля", ("revenue", "avg_payment")),
-        "bad_status": ("неизвестный статус платежа", PAYMENT_METRICS),
+        "bad_amount": ("сумма пустая или не больше нуля", ("revenue", "avg_payment", "money_at_risk")),
+        "bad_status": ("неизвестный статус платежа", PAYMENT_METRICS + RISK_METRICS),
         "bad_sub_dates": ("подписка закончилась раньше начала", ("cancels", "active_subs", "churn_7d")),
     })
 
@@ -284,7 +287,7 @@ def check_duplicate_ids(engine: Any, report_date: date, *, schema: str, params: 
     """8. payment_id не повторяется. Это повторная загрузка одной и той же строки,
     а не повторное списание (проверка 6), поэтому порог нулевой."""
     return _count_problems(8, fetch_one(engine, "check_duplicate_ids", _day_window(report_date), schema), {
-        "duplicate_ids": ("лишних строк с тем же payment_id", PAYMENT_METRICS),
+        "duplicate_ids": ("лишних строк с тем же payment_id", PAYMENT_METRICS + RISK_METRICS),
     })
 
 
@@ -292,7 +295,7 @@ def check_links(engine: Any, report_date: date, *, schema: str, params: dict) ->
     """9. У платежа есть подписка, у подписки есть клиент: иначе строки
     пропадут из разрезов по каналам и тарифам."""
     return _count_problems(9, fetch_one(engine, "check_links", _day_window(report_date), schema), {
-        "no_subscription": ("платежей без подписки", ("revenue", "payments")),
+        "no_subscription": ("платежей без подписки", ("revenue", "payments", "money_at_risk", "subs_at_risk")),
         "no_owner": ("подписок без клиента", ("new_subs", "cancels")),
     })
 

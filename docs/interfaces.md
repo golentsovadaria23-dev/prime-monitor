@@ -42,8 +42,9 @@
 
 Пояснения:
 
-* `engine`: `sqlalchemy.Engine` к ПРАЙМ. Его создаёт `cli.py`: через
-  `prime.db.get_engine(dsn)`, когда появится `db.py`, а до того напрямую.
+* `engine`: подключение к ПРАЙМ. Его создаёт `cli.py` через
+  `prime.db.get_sources(dsn, clickhouse)`: это `PrimeDB` с PostgreSQL и, если
+  в `.env` есть `CH_*`, ClickHouse. Атрибуты `Engine` проксируются в PostgreSQL.
   Запросы и агрегаты считаются в базе, в Python приходят готовые цифры.
 * `store`: соединение с `data/prime.db`. Внешние API кэшируют ответы
   через `storage.get_external(store, source, day)` и `storage.put_external(...)`.
@@ -82,10 +83,9 @@
 
 ## Заготовки
 
-В ветке каркаса лежат заготовки модулей, которые ещё никто не пишет:
-`notify/hooks.py` (`on_alert` пока пишет в журнал) и
+Заготовками остаются `notify/hooks.py` (`on_alert` пока пишет в журнал) и
 `investigator/` (`python -m prime.investigator --incident <id>`). Остальные
-модули этапов пишутся в своих ветках. `tests/test_interfaces.py` сверяет
+этапы написаны. `tests/test_interfaces.py` сверяет
 подписи настоящих функций этапов с заглушками из `pipeline.STAGES`.
 
 ## Порядок внутри дня

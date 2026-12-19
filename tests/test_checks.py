@@ -81,7 +81,10 @@ def test_values(monkeypatch):
     assert checks.check_values(None, DAY, schema="prime", params={}).status == "pass"
     fake_db(monkeypatch, check_values=CLEAN | {"bad_amount": 2})
     r = checks.check_values(None, DAY, schema="prime", params={})
-    assert r.status == "fail" and r.metrics == ("revenue", "avg_payment")
+    assert r.status == "fail" and r.metrics == ("revenue", "avg_payment", "money_at_risk")
+    fake_db(monkeypatch, check_values=CLEAN | {"bad_status": 1})
+    r = checks.check_values(None, DAY, schema="prime", params={})
+    assert {"failed_share", "money_at_risk", "recovered_3d_share"} <= set(r.metrics)
 
 
 def test_duplicate_ids_and_links(monkeypatch):
@@ -90,7 +93,7 @@ def test_duplicate_ids_and_links(monkeypatch):
     assert checks.check_links(None, DAY, schema="prime", params={}).status == "pass"
     fake_db(monkeypatch, check_duplicate_ids={"duplicate_ids": 1}, check_links={"no_subscription": 0, "no_owner": 3})
     r = checks.check_duplicate_ids(None, DAY, schema="prime", params={})
-    assert (r.check_id, r.status) == (8, "fail") and "revenue" in r.metrics
+    assert (r.check_id, r.status) == (8, "fail") and {"revenue", "money_at_risk"} <= set(r.metrics)
     r = checks.check_links(None, DAY, schema="prime", params={})
     assert (r.check_id, r.status, r.metrics) == (9, "fail", ("new_subs", "cancels"))
 
@@ -205,6 +208,8 @@ def test_pipeline_saves_null_for_bad_day(monkeypatch):
     monkeypatch.setattr(pipeline, "_resolved", {
         "checks": lambda *a, **k: src.checks, "metrics": lambda *a, **k: src.metrics,
         "factor": lambda *a, **k: src.factor,
+        # внешние источники не нужны: тест не должен ходить в сеть ЦБ и isdayoff
+        "key_rate": lambda *a, **k: None, "day_type": lambda *a, **k: None,
         "rules": lambda *a, **k: pytest.fail("правила в недостоверный день не запускаются"),
     })
     conn = storage.connect(":memory:")

@@ -10,7 +10,7 @@
 с tools): его отдают Ollama, llama.cpp (llama-server), LM Studio и vLLM, так что
 рантайм меняется без правки кода. Настройки в .env:
 
-    LLM_BASE_URL=http://10.0.2.2:11434/v1   # Ollama на Windows-хосте, если бот в ВМ VirtualBox (NAT)
+    LLM_BASE_URL=http://192.168.1.10:11434/v1   # Ollama на Windows-хосте по адресу в домашней сети, если бот в ВМ
     LLM_MODEL=qwen3:8b                      # модель с поддержкой вызова инструментов
     LLM_API_KEY=                            # обычно не нужен локальному рантайму
 
