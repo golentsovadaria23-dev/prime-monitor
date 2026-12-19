@@ -79,6 +79,21 @@ create table if not exists processed_days (
     run_id       integer references runs (id),
     day_trusted  integer not null
 );
+
+-- Расследования агента. subject: 'data' (сбой проверок данных) или
+-- 'incident:<ключ>'. На один предмет и дату отчёта одна строка.
+create table if not exists investigations (
+    id          integer primary key,
+    subject     text not null,
+    report_date text not null,
+    incident_id integer,
+    status      text not null default 'running',  -- running | done | failed
+    started_at  text not null,
+    finished_at text,
+    summary     text not null default '',
+    facts       text not null default '',
+    unique (subject, report_date)
+);
 """
 
 
@@ -285,6 +300,62 @@ def metric_history(
         (name, window, _dims(dims), since.isoformat(), before.isoformat()),
     ).fetchall()
     return [(date.fromisoformat(r[0]), r[1]) for r in rows]
+
+
+def failed_checks(conn: sqlite3.Connection, report_date: date) -> dict[int, str]:
+    """Проваленные проверки даты отчёта: номер -> сообщение."""
+    rows = conn.execute(
+        "select check_id, message from check_results where report_date = ? and passed = 0 order by check_id",
+        (report_date.isoformat(),),
+    ).fetchall()
+    return {r[0]: r[1] for r in rows}
+
+
+# ---------------------------------------------------------------- расследования
+
+
+def get_incident(conn: sqlite3.Connection, incident_id: int) -> Incident | None:
+    r = conn.execute("select * from incidents where id = ?", (incident_id,)).fetchone()
+    if r is None:
+        return None
+    return Incident(key=r["key"], metric=r["metric"], opened_on=date.fromisoformat(r["opened_on"]),
+                    status=r["status"], reason=r["reason"], id=r["id"],
+                    closed_on=date.fromisoformat(r["closed_on"]) if r["closed_on"] else None)
+
+
+def start_investigation(
+    conn: sqlite3.Connection, subject: str, report_date: date, incident_id: int | None = None,
+    *, force: bool = False, stale_after: timedelta = timedelta(hours=2),
+) -> int | None:
+    """Занять расследование. None, если по этому предмету за эту дату оно уже есть.
+
+    Пересчёт дня не должен присылать второй вывод. Упавшее или зависшее
+    расследование можно начать заново; force начинает заново всегда.
+    """
+    d = report_date.isoformat()
+    with transaction(conn):
+        row = conn.execute(
+            "select id, status, started_at from investigations where subject = ? and report_date = ?", (subject, d)
+        ).fetchone()
+        if row and not force:
+            age = datetime.now(timezone.utc) - datetime.fromisoformat(row["started_at"])
+            if row["status"] == "done" or (row["status"] == "running" and age < stale_after):
+                return None
+        if row:
+            conn.execute(
+                """update investigations set status = 'running', started_at = ?, finished_at = null,
+                   incident_id = ?, summary = '', facts = '' where id = ?""", (_now(), incident_id, row["id"]))
+            return int(row["id"])
+        cur = conn.execute(
+            "insert into investigations (subject, report_date, incident_id, started_at) values (?, ?, ?, ?)",
+            (subject, d, incident_id, _now()))
+        return int(cur.lastrowid)
+
+
+def finish_investigation(conn: sqlite3.Connection, investigation_id: int, status: str,
+                         summary: str = "", facts: str = "") -> None:
+    conn.execute("update investigations set status = ?, finished_at = ?, summary = ?, facts = ? where id = ?",
+                 (status, _now(), summary, facts, investigation_id))
 
 
 # ---------------------------------------------------------------- кэш внешних API

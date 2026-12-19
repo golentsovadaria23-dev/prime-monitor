@@ -22,7 +22,7 @@ import json
 import logging
 import time
 from collections.abc import Sequence
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
 from pathlib import Path
 
 import httpx
@@ -72,14 +72,30 @@ class SentJournal:
     def __contains__(self, key: str) -> bool:
         return key in self._seen
 
-    def add(self, key: str, preview: str) -> None:
+    def add(self, key: str, preview: str, *, chat_id: str = "", message_id: int | None = None) -> None:
         self._seen.add(key)
         if not self.path:
             return
         self.path.parent.mkdir(parents=True, exist_ok=True)
-        row = {"key": key, "at": datetime.now(timezone.utc).isoformat(timespec="seconds"), "preview": preview[:80]}
+        row = {"key": key, "at": datetime.now(timezone.utc).isoformat(timespec="seconds"), "preview": preview[:80],
+               "chat": str(chat_id), "message_id": message_id}
         with self.path.open("a", encoding="utf-8") as f:
             f.write(json.dumps(row, ensure_ascii=False) + "\n")
+
+
+def summary_message_id(chat_id: str, report_date: date, path: Path | str = DEFAULT_JOURNAL) -> int | None:
+    """Номер сообщения со сводкой за дату в этом чате: расследование приходит ответом на неё."""
+    path, found = Path(path), None
+    if not path.exists():
+        return None
+    for line in path.read_text(encoding="utf-8").splitlines():
+        try:
+            row = json.loads(line)
+        except ValueError:
+            continue
+        if row.get("chat") == str(chat_id) and f"отчёт за {report_date:%d.%m.%Y}" in row.get("preview", ""):
+            found = row.get("message_id") or found
+    return found
 
 
 # ---------------------------------------------------------------- Bot API
@@ -143,19 +159,33 @@ def split_text(text: str, limit: int = TELEGRAM_LIMIT) -> list[str]:
     return parts
 
 
-def send_message(token: str, chat_id: str, text: str, *, client: httpx.Client | None = None) -> None:
+def _reply(message_id: int | None) -> dict:
+    return {"message_id": message_id, "allow_sending_without_reply": True} if message_id else {}
+
+
+def send_message(token: str, chat_id: str, text: str, *, reply_to: int | None = None,
+                 client: httpx.Client | None = None) -> int | None:
     """Отправить один текст (длинный делится на части). Без журнала дублей:
-    для разовых уведомлений, например о сбое запуска."""
+    для разовых уведомлений, например о сбое запуска. Возвращает номер первого сообщения."""
+    first = None
     with _client(client) as c:
         for part in split_text(text):
-            _call(c, token, "sendMessage", data={"chat_id": chat_id, "text": part,
-                                                 "disable_web_page_preview": True})
+            data = {"chat_id": chat_id, "text": part, "disable_web_page_preview": True}
+            if reply_to:
+                data["reply_parameters"] = _reply(reply_to)
+            res = _call(c, token, "sendMessage", data=data)
+            first = first or res.get("message_id")
+    return first
 
 
-def send_photo(token: str, chat_id: str, png: bytes, caption: str = "", *, client: httpx.Client | None = None) -> None:
+def send_photo(token: str, chat_id: str, png: bytes, caption: str = "", *, reply_to: int | None = None,
+               client: httpx.Client | None = None) -> int | None:
+    data = {"chat_id": chat_id, "caption": caption[:1024]}
+    if reply_to:
+        data["reply_parameters"] = json.dumps(_reply(reply_to))  # форма multipart: вложенный объект строкой
     with _client(client) as c:
-        _call(c, token, "sendPhoto", data={"chat_id": chat_id, "caption": caption[:1024]},
-              files={"photo": ("chart.png", png, "image/png")})
+        return _call(c, token, "sendPhoto", data=data,
+                     files={"photo": ("chart.png", png, "image/png")}).get("message_id")
 
 
 class _client:
@@ -232,11 +262,11 @@ def _send_items(c: httpx.Client, token: str, chat: str, items, sent_log: SentJou
             log.info("Telegram %s: %s уже отправлялось, пропускаю", chat, "картинка" if kind == "photo" else "сообщение")
             continue
         if kind == "photo":
-            send_photo(token, chat, payload, CAPTION, client=c)
+            message_id = send_photo(token, chat, payload, CAPTION, client=c)
             preview = "[каскад]"
         else:
-            send_message(token, chat, payload, client=c)
+            message_id = send_message(token, chat, payload, client=c)
             preview = payload.split("\n", 1)[0]
-        sent_log.add(key, preview)
+        sent_log.add(key, preview, chat_id=chat, message_id=message_id)
         sent += 1
     return sent

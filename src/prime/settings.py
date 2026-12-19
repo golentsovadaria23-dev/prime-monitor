@@ -47,6 +47,14 @@ class Secrets:
     llm_base_url: str | None = None
     llm_model: str | None = None
     llm_api_key: str | None = field(repr=False, default=None)
+    llm_num_ctx: int | None = None  # размер контекста; задан: запросы идут в родной API Ollama
+
+    def llm(self) -> Any:
+        """Настройки модели для агента (prime.agent.llm.LLMSettings)."""
+        from prime.agent.llm import LLMSettings
+
+        return LLMSettings(base_url=self.llm_base_url, model=self.llm_model,
+                           api_key=self.llm_api_key, num_ctx=self.llm_num_ctx)
 
     def require_dsn(self) -> str:
         if not self.prime_dsn:
@@ -133,6 +141,7 @@ def load_secrets() -> Secrets:
         llm_base_url=os.environ.get("LLM_BASE_URL") or None,
         llm_model=os.environ.get("LLM_MODEL") or None,
         llm_api_key=os.environ.get("LLM_API_KEY") or None,
+        llm_num_ctx=int(os.environ.get("LLM_NUM_CTX") or 0) or None,
     )
 
 

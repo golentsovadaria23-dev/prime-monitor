@@ -33,6 +33,7 @@ STAGE_NAMES = {
     "report": "сборка сводки",
     "send_report": "отправка сводки",
     "on_alert": "хук по инциденту",
+    "on_data_failure": "хук по сбою данных",
     "save_day": "запись в data/prime.db",
 }
 
