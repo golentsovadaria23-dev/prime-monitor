@@ -162,8 +162,8 @@ def test_report_without_factor_has_no_chart():
     assert rep.build_report(day(), params={"chart": False}).chart_png is None
 
 
-def test_empty_day_from_stubs():
-    """Пока этапы на заглушках, сводка тоже строится."""
+def test_empty_day_still_has_report():
+    """Если метрик за день нет, сводка всё равно строится."""
     report = rep.build_report(DayResult(report_date=date(2026, 3, 2)), params={})
     assert "Метрики за день не посчитаны" in report.text
 

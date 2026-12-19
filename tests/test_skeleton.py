@@ -1,4 +1,4 @@
-"""Тесты каркаса: CLI, хранилище, pipeline на заглушках, журнал без секретов."""
+"""Тесты каркаса: CLI, хранилище, pipeline без базы и сети, журнал без секретов."""
 
 from datetime import date
 
@@ -33,11 +33,17 @@ k = 3.0
 
 
 @pytest.fixture(autouse=True)
-def stub_stages(monkeypatch):
-    """Тесты каркаса проверяют сам каркас: все этапы заменяются заглушками,
-    даже когда настоящие модули этапов уже есть в репозитории."""
-    stubs = {name: stub for name, (_, _, stub) in pipeline.STAGES.items()}
-    monkeypatch.setattr(pipeline, "_resolved", stubs)
+def offline_stages(monkeypatch):
+    """Этапы, которым нужны база, сеть или Telegram, возвращают пустой результат.
+    Инциденты и сводка настоящие."""
+    empty = {
+        "key_rate": None, "day_type": None, "checks": [], "metrics": [], "factor": None,
+        "rules": [], "send_report": None, "on_alert": None, "on_data_failure": None,
+    }
+    monkeypatch.setattr(pipeline, "_resolved", {
+        name: lambda *a, _value=value, **k: list(_value) if isinstance(_value, list) else _value
+        for name, value in empty.items()
+    })
     monkeypatch.setattr(cli, "_engine", lambda secrets: None)
 
 

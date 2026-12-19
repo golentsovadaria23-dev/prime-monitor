@@ -206,7 +206,7 @@ def show(markup: str) -> None:
 
 
 def missing(what: str, names: str) -> None:
-    show(f'<div class="missing"><b>{esc(what)}</b>: в базе пока нет метрик {esc(names)} (см. docs/dashboard.md).</div>')
+    show(f'<div class="missing"><b>{esc(what)}</b>: в базе нет метрик {esc(names)} (см. docs/dashboard.md).</div>')
 
 
 def legend(items: list[tuple[str, str]]) -> str:
@@ -296,7 +296,7 @@ def q(sql: str, params: tuple = ()) -> pd.DataFrame:
 
 M = load_metrics(db_path, mtime)
 if M.empty:
-    st.info("В базе пока нет посчитанных дней. Запустите `uv run prime report`.")
+    st.info("В базе нет посчитанных дней. Запустите `uv run prime report`.")
     st.stop()
 M_KEY = M["name"] + "|" + M["win"] + "|" + M["dims"]
 

@@ -1,10 +1,9 @@
-"""Договор этапов: функции в модулях этапов вызываются так же, как
-заглушки в pipeline.STAGES (см. docs/interfaces.md).
+"""Договор этапов: функции из pipeline.STAGES принимают то, что передаёт pipeline
+(см. docs/interfaces.md).
 
 pipeline передаёт позиционные аргументы по порядку, а остальные по имени.
 Поэтому сверяем число позиционных аргументов и имена именованных.
 Тест ловит расхождение подписи сразу, а не в день запуска по расписанию.
-Модули, которых ещё нет, пропускаются.
 """
 
 import importlib
@@ -18,6 +17,22 @@ P = inspect.Parameter
 POSITIONAL = (P.POSITIONAL_ONLY, P.POSITIONAL_OR_KEYWORD)
 
 
+# этап -> (сколько позиционных аргументов, имена именованных)
+CONTRACT = {
+    "key_rate": (1, {"store"}),
+    "day_type": (1, {"store"}),
+    "checks": (2, {"schema", "params"}),
+    "metrics": (2, {"schema", "params"}),
+    "factor": (2, {"schema", "params"}),
+    "rules": (1, {"history", "params"}),
+    "incidents": (3, {"params", "day_trusted", "checked"}),
+    "report": (1, {"params"}),
+    "send_report": (1, {"token", "chat_id"}),
+    "on_alert": (2, {"params"}),
+    "on_data_failure": (2, {"params"}),
+}
+
+
 def _split(func):
     params = list(inspect.signature(func).parameters.values())
     positional = [p for p in params if p.kind in POSITIONAL]
@@ -26,22 +41,20 @@ def _split(func):
     return positional, keyword, has_kwargs
 
 
+def test_contract_covers_all_stages():
+    assert set(CONTRACT) == set(pipeline.STAGES)
+
+
 @pytest.mark.parametrize("name", sorted(pipeline.STAGES))
-def test_stage_signature_matches_stub(name):
-    module_name, func_name, stub = pipeline.STAGES[name]
-    try:
-        module = importlib.import_module(module_name)
-    except ModuleNotFoundError:
-        pytest.skip(f"{module_name} ещё не написан")
-    if not hasattr(module, func_name):
-        pytest.skip(f"в {module_name} ещё нет {func_name}")
+def test_stage_signature(name):
+    module_name, func_name = pipeline.STAGES[name]
+    func = getattr(importlib.import_module(module_name), func_name)
     where = f"{module_name}.{func_name}"
+    count, exp_kw = CONTRACT[name]
+    real_pos, real_kw, real_kwargs = _split(func)
 
-    exp_pos, exp_kw, _ = _split(stub)
-    real_pos, real_kw, real_kwargs = _split(getattr(module, func_name))
-
-    assert len(real_pos) >= len(exp_pos), f"{where}: нужно {len(exp_pos)} позиционных аргумента"
-    extra_pos = [p.name for p in real_pos[len(exp_pos):] if p.default is P.empty]
+    assert len(real_pos) >= count, f"{where}: нужно {count} позиционных аргумента"
+    extra_pos = [p.name for p in real_pos[count:] if p.default is P.empty]
     assert not extra_pos, f"{where}: лишние обязательные аргументы {extra_pos}"
 
     if not real_kwargs:

@@ -1,7 +1,6 @@
-"""Тестовая база для дашборда, пока настоящий конвейер не наполнил data/prime.db.
+"""Демонстрационная база: дашборд можно посмотреть без доступа к ПРАЙМ.
 
-Схема берётся из prime.storage, если модуль уже есть, иначе из копии ниже
-(она повторяет storage.SCHEMA). Значения выдуманные, но правдоподобные:
+Схема берётся из prime.storage. Значения выдуманные, но правдоподобные:
 недельная сезонность, пара провалов проверок и несколько инцидентов.
 
     uv run python -m prime.dashboard.demo_db                      # data/prime-demo.db
@@ -17,43 +16,7 @@ import sqlite3
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 
-try:
-    from prime.storage import SCHEMA  # type: ignore[import-not-found]
-except ImportError:
-    SCHEMA = """
-create table if not exists external (
-    source text not null, day text not null, payload text not null, fetched_at text not null,
-    primary key (source, day)
-);
-create table if not exists metrics_daily (
-    report_date text not null, name text not null,
-    window text not null check (window in ('day', '7d')),
-    dims text not null default '{}', value real,
-    primary key (report_date, name, window, dims)
-);
-create table if not exists check_results (
-    report_date text not null, check_id integer not null, name text not null,
-    passed integer not null, day_level integer not null,
-    message text not null default '', details text not null default '{}',
-    metrics text not null default '[]',
-    primary key (report_date, check_id)
-);
-create table if not exists incidents (
-    id integer primary key, key text not null, metric text not null,
-    opened_on text not null, closed_on text,
-    status text not null check (status in ('open', 'closed')),
-    reason text not null default ''
-);
-create table if not exists runs (
-    id integer primary key, report_date text, mode text not null,
-    started_at text not null, finished_at text,
-    status text not null default 'running', error text
-);
-create table if not exists processed_days (
-    report_date text primary key, processed_at text not null,
-    run_id integer references runs (id), day_trusted integer not null
-);
-"""
+from prime.storage import SCHEMA
 
 CHECKS = [
     (1, "Даты по календарю", True, ()),
