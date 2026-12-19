@@ -203,6 +203,35 @@ def test_incident_is_reported_once(store, monkeypatch, tmp_path):
     assert storage.open_incidents(store) == []
 
 
+def test_rerun_keeps_incident(store, monkeypatch):
+    """Повторный запуск дня, в который открылся инцидент, его не теряет."""
+    fired = {date(2026, 8, 23), date(2026, 8, 24)}
+    monkeypatch.setitem(
+        pipeline._resolved, "rules",
+        lambda r, **k: [Anomaly("cancels_above_norm", "cancels", 14000, 250, "x")] if r.report_date in fired else [],
+    )
+    opts = pipeline.RunOptions(send=False)
+
+    def run(day):
+        pipeline.run_day(day, engine=None, store=store, options=opts)
+        return [tuple(r) for r in store.execute("select opened_on, closed_on from incidents order by opened_on")]
+
+    assert run(date(2026, 8, 23)) == run(date(2026, 8, 23)) == [("2026-08-23", None)]
+    assert run(date(2026, 8, 24)) == run(date(2026, 8, 24)) == [("2026-08-23", None)]
+    assert run(date(2026, 6, 10)) == [("2026-08-23", None)]  # прошлая дата не закрывает будущий инцидент
+    assert run(date(2026, 8, 25)) == run(date(2026, 8, 25)) == [("2026-08-23", "2026-08-25")]
+
+
+def test_days_out_of_order_keep_one_open_incident(store, monkeypatch):
+    monkeypatch.setitem(pipeline._resolved, "rules",
+                        lambda r, **k: [Anomaly("cancels_above_norm", "cancels", 14000, 250, "x")])
+    opts = pipeline.RunOptions(send=False)
+    for day in (24, 23, 24):
+        pipeline.run_day(date(2026, 8, day), engine=None, store=store, options=opts)
+    rows = [tuple(r) for r in store.execute("select opened_on, status from incidents")]
+    assert rows == [("2026-08-23", "open")]
+
+
 # ---------------------------------------------------------------- журнал
 
 

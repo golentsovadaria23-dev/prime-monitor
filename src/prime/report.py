@@ -29,6 +29,7 @@ from collections.abc import Iterable
 from datetime import date, timedelta
 from typing import Any
 
+from prime.quality import bad_days
 from prime.types import (
     Anomaly,
     CheckResult,
@@ -161,11 +162,13 @@ class _Metrics:
     def has(self, name: str) -> bool:
         return any(m.name == name and not m.dims for m in self._items)
 
-    def by_dim(self, name: str, window: str = "day") -> list[tuple[str, float]]:
+    def by_dim(self, name: str, dim: str, window: str = "day") -> list[tuple[str, float]]:
+        """Значения в разрезе ровно по одному ключу dim, по убыванию. У отмен есть
+        и другие разрезы (tariff, lifetime, channel + usage), их не смешиваем."""
         out = []
         for m in self._items:
-            if m.name == name and m.window == window and m.dims and m.value is not None:
-                out.append((", ".join(m.dims.values()), m.value))
+            if m.name == name and m.window == window and set(m.dims) == {dim} and m.value is not None:
+                out.append((m.dims[dim], m.value))
         return sorted(out, key=lambda x: x[1], reverse=True)
 
 
@@ -231,8 +234,8 @@ def _metric_lines(result: DayResult) -> list[str]:
             net = m.get("new_subs") - m.get("cancels")
         add(f"🔄 Новые {fmt_count(m.get('new_subs'))} · отмены {fmt_count(m.get('cancels'))} · "
             f"прирост {fmt_signed_count(net)}", "new_subs", "cancels", "net_growth")
-        top_new = m.by_dim("new_subs")[:1]
-        top_cancel = m.by_dim("cancels")[:1]
+        top_new = m.by_dim("new_subs", "channel")[:1]
+        top_cancel = m.by_dim("cancels", "channel")[:1]
         if top_new or top_cancel:
             parts = []
             if top_new:
@@ -254,7 +257,7 @@ def _metric_lines(result: DayResult) -> list[str]:
             rec = m.get("recovered_3d_share")
         tail = f" · восстановлено за 3 дня {fmt_share(rec)}" if rec is not None else ""
         add(f"🔥 Под угрозой за 7 дней: {fmt_money(risk)}{tail}", "money_at_risk", "recovered_3d_share")
-        worst = m.by_dim("failed_share_by_method", "7d") or m.by_dim("failed_share_by_method")
+        worst = m.by_dim("failed_share_by_method", "method", "7d") or m.by_dim("failed_share_by_method", "method")
         if worst:
             lines.append(f"   больше всего отказов: {worst[0][0]} {fmt_share(worst[0][1])}")
     return lines
@@ -290,12 +293,17 @@ def build_summary(result: DayResult) -> str:
     metric_lines = _metric_lines(result)
     lines += metric_lines or ["Метрики за день не посчитаны."]
 
+    gaps = [d for d in bad_days(result.checks) if d < result.data_day]
+    if gaps:
+        lines += ["", f"🕳 Неполные данные за {', '.join(f'{d:%d.%m}' for d in gaps)}: "
+                      "платёжные показатели и каскад, куда попали эти дни, не считаются."]
+
     factor_lines = _factor_lines(result.factor)
     if factor_lines:
         lines += [""] + factor_lines
 
     if result.anomalies:
-        lines += ["", "⚠️ Выше нормы:"]
+        lines += ["", "⚠️ Вне нормы:"]
         lines += [f"• {a.message}" for a in result.anomalies]
 
     inc = result.incidents

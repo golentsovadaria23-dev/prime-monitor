@@ -311,11 +311,11 @@ def split(name: str, win: str, dim: str) -> pd.DataFrame:
     """Разрез метрики по одному ключу dims: строки даты, столбцы значения разреза."""
     sub = M[(M["name"] == name) & (M["win"] == win) & (M["dims"] != "{}")].copy()
     if sub.empty:
-        return pd.DataFrame()
+        return pd.DataFrame(index=pd.DatetimeIndex([]))
     parsed = sub["dims"].map(json.loads)
     sub = sub[parsed.map(lambda d: list(d) == [dim])]
     if sub.empty:
-        return pd.DataFrame()
+        return pd.DataFrame(index=pd.DatetimeIndex([]))
     sub["seg"] = sub["dims"].map(lambda s: json.loads(s)[dim])
     return sub.pivot_table(index="report_date", columns="seg", values="value", aggfunc="sum").sort_index()
 
@@ -409,8 +409,9 @@ KPI = [("revenue", "day", "Выручка", "#19856d"), ("money_at_risk", "7d", 
 cards = []
 for name, win, label, color in KPI:
     s = in_period(series(name, win))
-    value = s.iloc[-1] if len(s) else None
-    prev = s.iloc[-2] if len(s) > 1 else None
+    # NULL: день недостоверен, цифра не публикуется
+    value = s.iloc[-1] if len(s) and pd.notna(s.iloc[-1]) else None
+    prev = s.iloc[-2] if len(s) > 1 and pd.notna(s.iloc[-2]) else None
     change, cls = "—", ""
     if value is not None and prev is not None:
         if name in SHARES:
@@ -590,21 +591,24 @@ def tab_dynamics() -> None:
     g1, g2, g3 = st.columns(3)
     palette = ["#a6d9fc", "#96d9d3", "#addb9d", "#f7d27a", "#ffc1a8"]
     lo, hi = rv.min(), rv.max()
+    def tile(v: float) -> str:
+        return "#e1e6ef" if pd.isna(v) else palette[min(4, int(5 * (v - lo) / max(1, hi - lo)))]
+
     with g1:
         show('<div class="gallery"><h3>Выручка по дням</h3><div class="tiles">' + "".join(
-            f'<div style="background:{palette[min(4, int(5 * (v - lo) / max(1, hi - lo)))]}" '
+            f'<div style="background:{tile(v)}" '
             f'title="{ddmm(i)} · {fmt(v, "revenue")}">{ddmm(i)}</div>' for i, v in rv.items())
-            + '</div><p class="legend">Светлее: меньше выручки, теплее: больше</p></div>')
+            + '</div><p class="legend">Светлее: меньше выручки, теплее: больше, серый: нет достоверных данных</p></div>')
     with g2:
         nn, cc = new.reindex(last7), cancels.reindex(last7)
         mx = max(1.0, nn.max(), cc.max())
         show('<div class="gallery"><h3>Новые подписки и отмены</h3><div class="cols">' + "".join(
             f'<div class="col" title="{ddmm(i)} · новых {num(nn[i])}, отмен {num(cc[i])}"><div class="pair">'
-            f'<span style="height:{nn[i] / mx * 100:.0f}%;background:#1da99d"></span>'
-            f'<span style="height:{cc[i] / mx * 100:.0f}%;background:#f39472"></span></div>{ddmm(i)}</div>'
+            f'<span style="height:{(0 if pd.isna(nn[i]) else nn[i]) / mx * 100:.0f}%;background:#1da99d"></span>'
+            f'<span style="height:{(0 if pd.isna(cc[i]) else cc[i]) / mx * 100:.0f}%;background:#f39472"></span></div>{ddmm(i)}</div>'
             for i in last7) + "</div>" + legend([("Новые", "#1da99d"), ("Отмены", "#f39472")]) + "</div>")
     with g3:
-        top = rv.sort_values(ascending=False).head(5)
+        top = rv.dropna().sort_values(ascending=False).head(5)
         show('<div class="gallery"><h3>Топ дней по выручке</h3><div class="ranking">' + "".join(
             f'<div class="rank"><span>{ddmm(i)}</span><span style="width:{v / hi * 100:.0f}%"></span>'
             f'<b>{fmt(v, "revenue")}</b></div>' for i, v in top.items()) + "</div></div>")

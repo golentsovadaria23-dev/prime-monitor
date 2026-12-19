@@ -54,5 +54,4 @@ def test_stage_signature_matches_stub(name):
 def test_checks_are_listed():
     from prime import checks
 
-    assert len(checks.ALL) == 7
-    assert set(checks.ENABLED) <= set(checks.ALL)
+    assert len(checks.DAY_CHECKS) + len(checks.VALUE_CHECKS) == len(checks.NAMES) == 7

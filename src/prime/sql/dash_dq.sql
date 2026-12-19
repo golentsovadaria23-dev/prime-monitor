@@ -15,7 +15,7 @@ select 'payments' as "table", 'subscription_id' as field, 'not null' as rule,
 union all
 select 'payments', 'amount', 'not null', count(*), count(*) filter (where amount is null) from p
 union all
-select 'payments', 'amount', '> 0', count(*), count(*) filter (where amount <= 0) from p
+select 'payments', 'amount', '> 0', count(amount), count(*) filter (where amount <= 0) from p
 union all
 select 'payments', 'status', 'допустимое значение', count(*),
        count(*) filter (where status is null or status not in ('success', 'failed', 'refunded')) from p
