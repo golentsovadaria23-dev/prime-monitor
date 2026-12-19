@@ -9,8 +9,9 @@
   5. rules     правила аномалий (только если день достоверен)
   6. incidents открытие и закрытие инцидентов
   7. report    текст сводки и картинка каскада
-  8. deliver   Telegram, консоль или файл; хук on_alert по новым инцидентам
+  8. deliver   Telegram, консоль или файл
   9. save      результаты и отметка «день обработан» одной транзакцией
+ 10. on_alert  хук по новым инцидентам: после записи, когда у инцидента есть id
 
 Сами этапы живут в своих модулях (см. STAGES и docs/interfaces.md).
 Пока модуль этапа не написан, работает заглушка из этого файла, поэтому
@@ -258,6 +259,9 @@ def run_day(
 
     current_stage = "save_day"
     storage.save_day(store, result, run_id)
+
+    if options.send:
+        notify_incidents(result)
     log.info(
         "День %s: готово (проверок %d, метрик %d, аномалий %d, новых инцидентов %d)",
         report_date, len(result.checks), len(result.metrics),
@@ -267,7 +271,7 @@ def run_day(
 
 
 def deliver(result: DayResult, options: RunOptions) -> None:
-    """Отправить сводку в выбранный канал и вызвать хук по новым инцидентам."""
+    """Отправить сводку в выбранный канал. Хук по инцидентам вызывает notify_incidents."""
     report = result.report
     if report is None:
         return
@@ -290,5 +294,18 @@ def deliver(result: DayResult, options: RunOptions) -> None:
     else:
         raise ValueError(f"Неизвестный канал вывода: {options.out}")
 
+
+def notify_incidents(result: DayResult) -> None:
+    """Хук on_alert по каждому новому инциденту.
+
+    Вызывается после save_day: только тогда у инцидента есть id в data/prime.db,
+    по которому агент-расследователь его найдёт (--incident <id>). День к этому
+    моменту уже записан, поэтому сбой хука пишется в журнал и день не роняет.
+    """
+    global current_stage
     for incident in result.incidents.opened:
-        stage("on_alert")(incident, result)
+        try:
+            stage("on_alert")(incident, result)
+        except Exception:
+            log.exception("Хук on_alert по инциденту %s (id %s) упал", incident.key, incident.id)
+    current_stage = None
